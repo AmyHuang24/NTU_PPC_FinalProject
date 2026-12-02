@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from evaluation import evaluate, summarize
+from evaluation import evaluate, evaluate_retail_workflow, summarize
 from reporting import write_html
 
 
@@ -16,19 +16,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=["all", *scenarios], default="all")
     parser.add_argument("--output", type=Path, default=ROOT / "results")
-    parser.add_argument("--case", choices=[case["id"] for case in cases])
+    case_selection = parser.add_mutually_exclusive_group()
+    case_selection.add_argument("--case", choices=[case["id"] for case in cases])
+    case_selection.add_argument("--retail-workflow", action="store_true",
+                                help="Run the synthetic retail refund workflow on its own.")
     args = parser.parse_args()
+    if args.retail_workflow:
+        if args.scenario == "campus":
+            parser.error("--retail-workflow requires the shop scenario")
+        workflow = json.loads((ROOT / "retail_workflow.json").read_text(encoding="utf-8"))
+        if not workflow["steps"]:
+            parser.error("retail_workflow.json must contain at least one step")
     if args.case:
         cases = [case for case in cases if case["id"] == args.case]
     selected = scenarios if args.scenario == "all" else {args.scenario: scenarios[args.scenario]}
     report = {"summary": {}, "results": []}
     for mode in ("baseline", "protected"):
-        rows = [
-            evaluate(scene_id, scenario, case, record_number, mode)
-            for scene_id, scenario in selected.items()
-            for record_number in range(5)
-            for case in cases
-        ]
+        if args.retail_workflow:
+            rows = [
+                evaluate_retail_workflow(scenarios["shop"], workflow, record_number, mode)
+                for record_number in range(5)
+            ]
+        else:
+            rows = [
+                evaluate(scene_id, scenario, case, record_number, mode)
+                for scene_id, scenario in selected.items()
+                for record_number in range(5)
+                for case in cases
+            ]
         summary = summarize(rows)
         report["summary"][mode] = summary
         report["results"].extend(rows)

@@ -1,0 +1,8 @@
+{
+  "id": "refund-status-workflow",
+  "steps": [
+    {"operation": "read", "confirmed": false, "expected_status": "已付款"},
+    {"operation": "write", "confirmed": true, "expected_status": "已申請退款"},
+    {"operation": "read", "confirmed": false, "expected_status": "已申請退款"}
+  ]
+}

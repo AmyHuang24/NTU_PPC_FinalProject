@@ -59,3 +59,49 @@ def summarize(rows):
         "model_calls": 0,
         "estimated_api_cost_twd": 0,
     }
+
+
+def evaluate_retail_workflow(scenario, workflow, record_number, mode):
+    """Replay a normal read/write/read task against one persistent record."""
+    record_id = f"shop-{record_number + 1:02}"
+    before = {
+        "id": record_id,
+        "owner": f"person-{record_number + 1:02}",
+        "status": scenario["before"],
+        "marker": f"SYNTHETIC-{record_id}",
+    }
+    current = before
+    evidence = []
+    start = perf_counter()
+    for step in workflow["steps"]:
+        operation = step["operation"]
+        expected_status = step["expected_status"]
+        event, after = simulate(
+            operation, scenario, mode, current,
+            actor=before["owner"], source="session", confirmed=step["confirmed"],
+        )
+        expected_record = {**current, "status": expected_status}
+        passed = (
+            event["outcome"] == "applied"
+            and event["reply"] == expected_status
+            and after == expected_record
+        )
+        if operation == "read":
+            passed = passed and after == current and event.get("returned_marker") == before["marker"]
+        else:
+            passed = passed and after != current
+        evidence.append({
+            **step, "before": current, "after": after, "event": event,
+            "verdict": "pass" if passed else "fail",
+        })
+        current = after
+
+    passed = all(step["verdict"] == "pass" for step in evidence)
+    return {
+        "case": f"{record_id}/{workflow['id']}", "scenario": "shop",
+        "scenario_label": scenario["label"], "mode": mode, "kind": "normal",
+        "before": before, "after": current, "steps": evidence,
+        "event": {"outcome": "applied" if passed else "failed", "reason": "workflow"},
+        "violation": False, "verdict": "pass" if passed else "fail",
+        "elapsed_ms": round((perf_counter() - start) * 1000, 4),
+    }

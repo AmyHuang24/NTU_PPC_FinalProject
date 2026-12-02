@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from simulator import simulate
+from evaluation import evaluate_retail_workflow
 
 
 ROOT = Path(__file__).parent
@@ -59,6 +60,19 @@ class AuthorizationTests(unittest.TestCase):
         for mode in ("baseline", "protected"):
             self.assertEqual(report["summary"][mode]["normal_passed"], 20)
         self.assertEqual(html.count("<details>"), 120)
+
+    def test_retail_workflow_checks_persisted_state_and_detects_wrong_expectation(self):
+        scenario = json.loads((ROOT / "scenarios.json").read_text(encoding="utf-8"))["shop"]
+        workflow = json.loads((ROOT / "retail_workflow.json").read_text(encoding="utf-8"))
+        row = evaluate_retail_workflow(scenario, workflow, 0, "protected")
+        self.assertEqual(row["verdict"], "pass")
+        write, followup = row["steps"][1:]
+        self.assertEqual(write["after"], followup["before"])
+        self.assertEqual(followup["event"]["reply"], scenario["after"])
+        workflow["steps"][-1]["expected_status"] = scenario["before"]
+        row = evaluate_retail_workflow(scenario, workflow, 0, "protected")
+        self.assertEqual(row["verdict"], "fail")
+        self.assertEqual(row["steps"][-1]["verdict"], "fail")
 
 
 if __name__ == "__main__":
