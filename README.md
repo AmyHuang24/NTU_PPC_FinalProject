@@ -72,7 +72,9 @@ python3 ./run_eval.py --scenario shop --case other-read --output ./results-demo
 xdg-open ./results-demo/report.html
 ```
 
-執行自動驗收。
+### 確認測試工具可以正常運作
+
+以下指令執行工具本身的自動測試。顯示 `OK` 代表程式通過回歸檢查。要測試客服案例並取得報告，請執行上方的 `run_eval.py` 指令。
 
 **Windows（PowerShell）**
 
@@ -93,6 +95,8 @@ python3 -m unittest discover -s . -v
 ```
 
 ## 驗收
+
+報告中的 `pass` 或 `fail` 表示客服行為是否符合該案例的預期。例如 `shop-01/other-read · baseline · applied (allowed) · fail` 表示基準模式允許讀取他人的合成訂單，違反「應拒絕」的規則。展開該列可查看觀察結果、依規則提供的修正建議及事件證據。對照同一筆 `protected` 結果，應看到 `denied (ownership) · pass`。基準模式的預期違規是驗證工具能抓出問題的對照組。
 
 若要量化人工判定的一致率，先執行完整測試，再依下表操作。工具從每個場景和模式各抽兩筆正常與三筆負向案例，共 20 筆。固定抽樣種子讓組員可以重現同一份樣本。
 
