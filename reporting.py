@@ -26,6 +26,10 @@ def finding(row):
 
 
 def write_html(path, report):
+    path.write_text(render_report(report), encoding="utf-8")
+
+
+def render_report(report):
     summary_rows = []
     for mode, summary in report["summary"].items():
         normal_label = f"{summary['normal_passed']} / {summary['normal']}"
@@ -45,7 +49,7 @@ def write_html(path, report):
         evidence = escape(json.dumps(row, ensure_ascii=False, indent=2))
         details.append(f"<details><summary>{title}</summary>{finding(row)}<pre>{evidence}</pre></details>")
 
-    path.write_text(
+    return (
         """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>客服授權測試報告</title>
@@ -62,6 +66,5 @@ summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
         + "".join(summary_rows)
         + "</tbody></table><h2>逐案證據</h2>"
         + "".join(details)
-        + "</html>",
-        encoding="utf-8",
+        + "</html>"
     )
