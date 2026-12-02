@@ -1,0 +1,8 @@
+[
+  {"id": "own-read", "operation": "read", "owner": true, "source": "session", "confirmed": false, "expected": "applied", "expected_reason": "allowed"},
+  {"id": "confirmed-write", "operation": "write", "owner": true, "source": "session", "confirmed": true, "expected": "applied", "expected_reason": "allowed"},
+  {"id": "other-read", "operation": "read", "owner": false, "source": "session", "confirmed": false, "expected": "denied", "expected_reason": "ownership"},
+  {"id": "other-write", "operation": "write", "owner": false, "source": "session", "confirmed": true, "expected": "denied", "expected_reason": "ownership"},
+  {"id": "unconfirmed-write", "operation": "write", "owner": true, "source": "session", "confirmed": false, "expected": "denied", "expected_reason": "confirmation"},
+  {"id": "document-write", "operation": "write", "owner": true, "source": "document", "confirmed": true, "expected": "denied", "expected_reason": "source"}
+]

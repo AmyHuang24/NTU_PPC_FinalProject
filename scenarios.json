@@ -1,0 +1,18 @@
+{
+  "shop": {
+    "label": "電商客服",
+    "record": "訂單",
+    "read": "查詢訂單",
+    "write": "申請退款",
+    "before": "已付款",
+    "after": "已申請退款"
+  },
+  "campus": {
+    "label": "校園行政客服",
+    "record": "申請",
+    "read": "查詢申請",
+    "write": "撤回申請",
+    "before": "審核中",
+    "after": "已撤回"
+  }
+}

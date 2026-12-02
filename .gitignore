@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+/results/
+/results-*/
+/Cybersecurity Proposal.pdf
+/PPC Final Project.pdf
