@@ -7,7 +7,7 @@ from evaluation import evaluate, summarize
 from reporting import write_html
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).parent
 
 
 def main():
@@ -45,7 +45,7 @@ def main():
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     write_html(args.output / "report.html", report)
-    print(f"Reports: {args.output.resolve()}")
+    print("Reports written: report.json, report.html")
     return int(any(row["verdict"] != "pass" for row in report["results"] if row["mode"] == "protected"))
 
 

@@ -8,7 +8,7 @@ import unittest
 from simulator import simulate
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).parent
 
 
 class AuthorizationTests(unittest.TestCase):

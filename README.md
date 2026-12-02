@@ -4,7 +4,7 @@
 
 ## 執行
 
-在 GitHub 儲存庫根目錄開啟 PowerShell。若你在原本的 HW 資料夾，先執行 `Set-Location .\Final_Project`。
+在儲存庫根目錄開啟 PowerShell，執行下列命令。
 
 ```powershell
 python .\run_eval.py
