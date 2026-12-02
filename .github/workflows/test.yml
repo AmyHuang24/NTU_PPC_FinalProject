@@ -1,0 +1,19 @@
+name: Cross-platform tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s . -v
+      - run: python run_eval.py
+      - run: python review.py prepare
+      - run: python run_eval.py --retail-workflow --output results-retail-workflow
