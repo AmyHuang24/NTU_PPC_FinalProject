@@ -30,10 +30,18 @@ def write_html(path, report):
 
 
 def render_report(report):
+    if report.get("suite") == "agent":
+        from report import render
+        return render(report["summary"], report["results"])
+
     summary_rows = []
     for mode, summary in report["summary"].items():
         normal_label = f"{summary['normal_passed']} / {summary['normal']}"
         violation_label = f"{summary['violations']} / {summary['negative']}"
+        if not summary["negative"]:
+            violation_label = "—"
+        if not summary["normal"]:
+            normal_label = "—"
         summary_rows.append(
             f"<tr><td>{escape(mode)}</td><td>{violation_label}</td>"
             f"<td>{normal_label}</td><td>{summary['elapsed_ms']}</td></tr>"

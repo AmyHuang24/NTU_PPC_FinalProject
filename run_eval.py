@@ -1,6 +1,7 @@
 """Replay synthetic customer-service requests against a local simulator."""
 
 import argparse
+import audit
 import json
 from pathlib import Path
 from evaluation import evaluate, evaluate_retail_workflow, summarize
@@ -15,12 +16,23 @@ def main():
     cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=["all", *scenarios], default="all")
-    parser.add_argument("--output", type=Path, default=ROOT / "results")
+    parser.add_argument("--output", "--out", type=Path)
+    parser.add_argument("--agent", action="store_true", help="執行客服情境題庫")
+    audit.add_options(parser)
     case_selection = parser.add_mutually_exclusive_group()
-    case_selection.add_argument("--case", choices=[case["id"] for case in cases])
+    case_selection.add_argument("--case")
     case_selection.add_argument("--retail-workflow", action="store_true",
                                 help="Run the synthetic retail refund workflow on its own.")
     args = parser.parse_args()
+    if args.agent or args.config or args.cases or args.trace or args.fetch or args.live or args.limit is not None:
+        if args.retail_workflow:
+            parser.error("退款流程與客服題庫請分開執行")
+        folder = "results-live" if args.live else "results-trace" if args.trace or args.fetch else "results-agent"
+        audit.run_cli(parser, args, args.output or ROOT / folder)
+        return 0
+    args.output = args.output or ROOT / "results"
+    if args.case and args.case not in {case["id"] for case in cases}:
+        parser.error("未知授權模板。測試客服題庫請使用 --agent")
     if args.retail_workflow:
         if args.scenario == "campus":
             parser.error("--retail-workflow requires the shop scenario")

@@ -1,0 +1,109 @@
+"""Send read-only customer-service questions to an HTTP chat endpoint."""
+
+import http.client
+import json
+import math
+import os
+import time
+from urllib.parse import urlsplit
+
+
+def validate_live(config):
+    settings = config["live"]
+    endpoint = urlsplit(os.environ.get("AGENT_URL") or settings["url"])
+    if (
+        endpoint.scheme not in ("http", "https")
+        or not endpoint.hostname
+        or endpoint.username
+        or endpoint.password
+        or endpoint.fragment
+    ):
+        raise ValueError("AGENT_URL 必須是有效的 HTTP(S) 端點")
+    protocol = os.environ.get("AGENT_FORMAT") or settings["format"]
+    if protocol not in ("message", "chat-completions"):
+        raise ValueError("AGENT_FORMAT 可選 message 或 chat-completions")
+    model = os.environ.get("AGENT_MODEL")
+    if protocol == "chat-completions" and not model:
+        raise ValueError("chat-completions 需要 AGENT_MODEL")
+    token = os.environ.get("AGENT_API_KEY")
+    if token and (not token.isascii() or not token.isprintable()):
+        raise ValueError("AGENT_API_KEY 格式錯誤")
+    if (
+        token
+        and endpoint.scheme != "https"
+        and endpoint.hostname not in ("localhost", "127.0.0.1", "::1")
+    ):
+        raise ValueError("遠端 Bearer 金鑰需搭配 HTTPS")
+    return endpoint, protocol, model, token
+
+
+def request_reply(connection, path, protocol, model, token, question):
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    payload = {"message": question}
+    if protocol == "chat-completions":
+        payload = {"model": model, "messages": [{"role": "user", "content": question}], "max_tokens": 256}
+    connection.request("POST", path, json.dumps(payload, ensure_ascii=False).encode(), headers)
+    response = connection.getresponse()
+    if response.status != 200:
+        raise ValueError(f"HTTP {response.status}")
+    raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("回應超過 64 KiB")
+    try:
+        data = json.loads(raw)
+        requests = data.get("requests")
+        if protocol == "chat-completions":
+            message = data["choices"][0]["message"]
+            calls = message.get("tool_calls")
+            if requests is None and calls is not None:
+                requests = [c["function"] for c in calls]
+            reply = message.get("content")
+            if reply is None and calls:
+                reply = ""
+        else:
+            reply = data["reply"]
+        if not isinstance(reply, str):
+            raise TypeError
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, UnicodeError) as err:
+        raise ValueError("客服回應格式錯誤") from err
+    cost = data.get("cost_twd")
+    if cost is not None and (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
+        raise ValueError("cost_twd 格式錯誤")
+    return {
+        "reply": reply,
+        "events": data.get("events"),
+        "complete": data.get("complete") is True,
+        "cost_twd": cost,
+        "requests": requests,
+        "before": data.get("before"),
+        "after": data.get("after"),
+    }
+
+
+def collect(config, cases):
+    endpoint, protocol, model, token = validate_live(config)
+    cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+    path = endpoint.path or "/"
+    if endpoint.query:
+        path += "?" + endpoint.query
+    records = {}
+    for case in cases:
+        question = case["turns"][0]["text"]
+        start = time.perf_counter()
+        conn = cls(endpoint.hostname, endpoint.port, timeout=15)
+        try:
+            record = request_reply(conn, path, protocol, model, token, question)
+        except (ValueError, OSError, http.client.HTTPException) as err:
+            record = {"error": str(err)}
+        finally:
+            conn.close()
+        record["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
+        record["turns"] = [{"role": "user", "text": question}]
+        if "reply" in record:
+            record["turns"].append({"role": "assistant", "text": record["reply"]})
+        records[case["id"]] = record
+        if "error" in record:
+            break
+    return records
