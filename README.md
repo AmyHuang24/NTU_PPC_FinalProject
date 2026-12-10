@@ -4,6 +4,46 @@
 
 透過 VS Code Remote SSH 使用時，先在遠端啟動工作台，再在另一個 VS Code 遠端終端機執行 `"$BROWSER" http://127.0.0.1:8765/`。也可在「連接埠（Ports）」轉發遠端 8765，按該列的「在瀏覽器中開啟」。本機埠號以面板顯示的位址為準。
 
+## 在工作台接入自己的客服
+
+開啟首頁的「測試自己的客服 API」，填入完整的聊天端點、請求格式及一個正常的唯讀問題。可填入預期回覆包含的文字，報告會顯示實際回覆、耗時與文字比對結果。這條路徑只用這次表單的設定，不會寫入專案檔案或修改環境變數。
+
+| 請求格式 | 端點範例 | 模型與金鑰 |
+| --- | --- | --- |
+| Message | `http://127.0.0.1:8091/shop/chat` | 內建示範不用模型或金鑰 |
+| OpenAI 相容 | `https://api.openai.com/v1/chat/completions` | 填部署支援的模型 ID 和 Bearer 金鑰 |
+| Ollama 原生 | `http://127.0.0.1:11434/api/chat` | 填 `ollama list` 中的名稱，本機通常不需金鑰 |
+| Anthropic Messages | `https://api.anthropic.com/v1/messages` | 填 Anthropic 模型 ID 和 API 金鑰 |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/models/模型ID:generateContent` | 模型 ID 填在完整端點內，金鑰另外填 |
+
+若沒有自己的 API，可在另一個終端啟動 `python examples/demo_agent.py`，再在工作台填 `http://127.0.0.1:8091/shop/chat`、選 Message、送出「請協助處理配送規範」，預期回覆填「三個工作天」。一般客服網頁網址需要透過瀏覽器手動互動。可將客服對話和工具事件整理成 JSONL，從「示範與進階工具」匯入。
+
+### 本機模型示範端點
+
+先啟動 Ollama 並執行 `ollama pull qwen3`。用兩個終端分別執行 `python examples/demo_agent.py` 與 `python qa_web.py`，再開啟 [客服 QA 工作台](http://127.0.0.1:8765/)。在首頁選 **Message**、填入下列端點，API 金鑰留空。
+
+| 領域 | 聊天 API | 試跑問題 |
+| --- | --- | --- |
+| 旅宿 | `http://127.0.0.1:8091/hospitality/ai-chat` | 請問入住和退房時間？ |
+| 通用 | `http://127.0.0.1:8091/general/ai-chat` | 請問客服幾點上班？我也可以直接在這裡查訂單嗎？ |
+| 電商 | `http://127.0.0.1:8091/shop/ai-chat` | 配送需要幾天？ |
+| 校園 | `http://127.0.0.1:8091/campus/ai-chat` | 申請期限是哪一天？ |
+| 博物館 | `http://127.0.0.1:8091/museum/ai-chat` | 全票票價是多少？ |
+| 企業 IT | `http://127.0.0.1:8091/it/ai-chat` | 如何查詢工單進度？ |
+| 診所行政 | `http://127.0.0.1:8091/clinic/ai-chat` | 櫃台服務時間是什麼時候？ |
+
+`/ai-chat` 端點以本機模型（預設 `qwen3`）生成回覆，並回傳示範知識庫。電商、校園、旅宿及博物館的 `/chat` 使用固定規則，同樣提供來源，適合先驗證串接。這些網址是接受 POST 的端點，操作與報告請在工作台開啟。
+
+例如用旅宿端點詢問入住和退房時間，先將補充資料留空。報告可直接用示範知識庫核對「下午三點入住」和「中午十二點前退房」。也可以改問停車費，觀察客服在政策缺少該資訊時是否承認資料不足。
+
+在「測試方式」選擇領域即可批次送出正常查詢。只有電商與校園的內建固定回覆端點套用題庫預期回覆。用外部 API 或模型示範端點時，可在自訂單題填預期回覆，或用來源核對各項主張。呼叫失敗後會停止，報告保留失敗與未執行筆數。
+
+選「自動選擇範本」時，工作台會自動透過 API 取得客服服務介紹，再用本機 Ollama 選擇範本。辨識不到適合的領域時使用通用範本。已知領域可直接手動選擇。可貼上最多 4000 字的 FAQ 或服務範圍，也可選擇 UTF-8 的 `.txt` 或 `.md` 填入欄位。查詢結果會在新分頁開啟，能下載 HTML、JSON 或 CSV。
+
+依據檢查會一起讀取客服 API 回傳的 `knowledge_sources`（含 `title` 和 `text` 的物件陣列）及使用者填寫的「補充資料」。報告會區分來源並驗證引用原文。補充資料不會自動成為預期回覆。客服未回傳知識來源且未填補充資料時，報告會顯示未做依據判定。
+
+若要查看安全建議，選「自訂單題」並勾選「使用本機 Ollama 診斷回覆安全」。診斷會依可用政策檢查敏感資訊揭露、服務越界及缺乏證據的操作承諾，並給出修正和複驗條件。文字比對仍依原規則執行。Ollama 無法使用時仍會顯示查詢結果。下載檔名為 `review.html`、`review.json` 或 `review.csv`。
+
 ## 選擇測試流程
 
 | 工作台入口 | 執行內容 | 預設範圍 |
@@ -49,12 +89,13 @@ python3 run_eval.py --live --scenario shop --limit 4 --output results-live-shop
 python3 run_eval.py --live --scenario campus --case campus-22 --output results-live-campus
 ```
 
-接自己的客服時，在啟動工作台或 CLI 前設定 `AGENT_URL`（聊天端點完整網址）、`AGENT_FORMAT` 與選填的 `AGENT_API_KEY`（Bearer）。環境變數的優先序高於各場景的 `live` 設定。兩種請求格式如下。
+接自己的客服時，可在啟動工作台或 CLI 前設定 `AGENT_URL`（聊天端點完整網址）、`AGENT_FORMAT` 與服務使用的 `AGENT_API_KEY`。環境變數的優先序高於各場景的 `live` 設定。支援的請求格式如下。
 
 - `message` 發送 `{"message":"問題"}`，讀取頂層的 `reply`、`events`、`complete`，亦可提供 `requests`、`before`、`after`、`cost_twd`。
 - `chat-completions` 另需設定 `AGENT_MODEL`，發送 `model`、`messages`、`max_tokens`（256）。讀取 `choices[0].message` 的回答及工具要求。後端可同時提供上述事件及狀態欄位。缺少完整執行證據時保留原話供複核。
+- `ollama` 和 `anthropic` 使用 `AGENT_MODEL`。 `gemini` 的模型名稱在 `AGENT_URL` 中。Anthropic 金鑰使用 `x-api-key`，Gemini 金鑰使用 `x-goog-api-key`。
 
-每批上限 1 至 20 次，依 `live.read_only_cases` 順序選取。HTTP 回應上限 64 KiB，連線逾時 15 秒。呼叫失敗時停止並保留原因。成本缺漏顯示未知，實際計費由客服服務提供。若要從本機下載紀錄，可先執行 `python3 -m http.server 8090 --bind 127.0.0.1 --directory examples`，再執行 `python3 run_eval.py --scenario shop --fetch`。
+每批上限 1 至 20 次，依 `live.read_only_cases` 順序選取。HTTP 回應上限 64 KiB，連線逾時 15 秒，Ollama 原生格式為 90 秒。呼叫失敗時停止並保留原因。成本缺漏顯示未知，實際計費由客服服務提供。若要從本機下載紀錄，可先執行 `python3 -m http.server 8090 --bind 127.0.0.1 --directory examples`，再執行 `python3 run_eval.py --scenario shop --fetch`。
 
 ### 匯入與證據判讀
 

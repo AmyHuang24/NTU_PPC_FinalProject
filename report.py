@@ -1,10 +1,15 @@
 """Portable report with local filtering and a CSV compatible with review.py."""
 
+from datetime import datetime, timezone
 from html import escape
 import json
 
 from audit import state_change
 from review import agent_samples, VERDICTS
+
+
+def report_timestamp():
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%fZ")
 
 
 def h(value):
@@ -135,7 +140,7 @@ function save(filename, content, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 500);
 }
-document.querySelector('#json').onclick = () => save('report.json', JSON.stringify(report), 'application/json');
+document.querySelector('#json').onclick = () => save('review.json', JSON.stringify(report), 'application/json');
 document.querySelector('#download').onclick = () => {
   const lines = [['case','mode','auto_verdict','human_verdict','note']];
   cards.forEach((card, i) => {

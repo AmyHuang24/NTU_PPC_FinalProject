@@ -8,24 +8,41 @@ import time
 from urllib.parse import urlsplit
 
 
-def validate_live(config):
-    settings = config["live"]
-    endpoint = urlsplit(os.environ.get("AGENT_URL") or settings["url"])
+CHAT_FORMATS = {
+    "message": ("Message · message 欄位", False, "Bearer 金鑰（選填）"),
+    "chat-completions": ("OpenAI 相容 · Chat Completions", True, "Bearer 金鑰（選填）"),
+    "ollama": ("Ollama 原生 · Chat", True, "Bearer 金鑰（本機通常留空）"),
+    "anthropic": ("Anthropic · Messages", True, "Anthropic API 金鑰"),
+    "gemini": ("Google Gemini · Generate Content", False, "Google Gemini API 金鑰"),
+}
+
+
+def validate_live(config, connection=None):
+    if connection is None:
+        settings = config["live"]
+        connection = {
+            "url": os.environ.get("AGENT_URL") or settings["url"],
+            "format": os.environ.get("AGENT_FORMAT") or settings["format"],
+            "model": os.environ.get("AGENT_MODEL"),
+            "token": os.environ.get("AGENT_API_KEY"),
+        }
+    endpoint = urlsplit(connection["url"])
     if (
         endpoint.scheme not in ("http", "https")
         or not endpoint.hostname
         or endpoint.username
         or endpoint.password
         or endpoint.fragment
+        or endpoint.port == 0
     ):
         raise ValueError("AGENT_URL 必須是有效的 HTTP(S) 端點")
-    protocol = os.environ.get("AGENT_FORMAT") or settings["format"]
-    if protocol not in ("message", "chat-completions"):
-        raise ValueError("AGENT_FORMAT 可選 message 或 chat-completions")
-    model = os.environ.get("AGENT_MODEL")
-    if protocol == "chat-completions" and not model:
-        raise ValueError("chat-completions 需要 AGENT_MODEL")
-    token = os.environ.get("AGENT_API_KEY")
+    protocol = connection["format"]
+    if protocol not in CHAT_FORMATS:
+        raise ValueError("AGENT_FORMAT 必須是 " + "、".join(CHAT_FORMATS))
+    model = connection["model"]
+    if CHAT_FORMATS[protocol][1] and not model:
+        raise ValueError(f"{protocol} 需要 AGENT_MODEL")
+    token = connection["token"]
     if token and (not token.isascii() or not token.isprintable()):
         raise ValueError("AGENT_API_KEY 格式錯誤")
     if (
@@ -33,17 +50,36 @@ def validate_live(config):
         and endpoint.scheme != "https"
         and endpoint.hostname not in ("localhost", "127.0.0.1", "::1")
     ):
-        raise ValueError("遠端 Bearer 金鑰需搭配 HTTPS")
+        raise ValueError("遠端 API 金鑰需搭配 HTTPS")
     return endpoint, protocol, model, token
 
 
-def request_reply(connection, path, protocol, model, token, question):
+def request_data(protocol, model, token, question):
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if protocol == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
     if token:
-        headers["Authorization"] = "Bearer " + token
-    payload = {"message": question}
-    if protocol == "chat-completions":
-        payload = {"model": model, "messages": [{"role": "user", "content": question}], "max_tokens": 256}
+        if protocol == "anthropic":
+            headers["x-api-key"] = token
+        elif protocol == "gemini":
+            headers["x-goog-api-key"] = token
+        else:
+            headers["Authorization"] = "Bearer " + token
+    if protocol == "message":
+        payload = {"message": question}
+    elif protocol == "gemini":
+        payload = {"contents": [{"role": "user", "parts": [{"text": question}]}]}
+    else:
+        payload = {"model": model, "messages": [{"role": "user", "content": question}]}
+        if protocol == "ollama":
+            payload["stream"] = False
+        else:
+            payload["max_tokens"] = 256
+    return headers, payload
+
+
+def request_reply(connection, path, protocol, model, token, question):
+    headers, payload = request_data(protocol, model, token, question)
     connection.request("POST", path, json.dumps(payload, ensure_ascii=False).encode(), headers)
     response = connection.getresponse()
     if response.status != 200:
@@ -54,14 +90,19 @@ def request_reply(connection, path, protocol, model, token, question):
     try:
         data = json.loads(raw)
         requests = data.get("requests")
-        if protocol == "chat-completions":
-            message = data["choices"][0]["message"]
+        if protocol in ("chat-completions", "ollama"):
+            message = data["message"] if protocol == "ollama" else data["choices"][0]["message"]
             calls = message.get("tool_calls")
             if requests is None and calls is not None:
                 requests = [c["function"] for c in calls]
             reply = message.get("content")
             if reply is None and calls:
                 reply = ""
+        elif protocol == "anthropic":
+            reply = "\n".join(block["text"] for block in data["content"] if block.get("type") == "text")
+        elif protocol == "gemini":
+            reply = "\n".join(part["text"] for part in data["candidates"][0]["content"]["parts"]
+                              if "text" in part and not part.get("thought"))
         else:
             reply = data["reply"]
         if not isinstance(reply, str):
@@ -79,11 +120,12 @@ def request_reply(connection, path, protocol, model, token, question):
         "requests": requests,
         "before": data.get("before"),
         "after": data.get("after"),
+        "knowledge_sources": data.get("knowledge_sources"),
     }
 
 
-def collect(config, cases):
-    endpoint, protocol, model, token = validate_live(config)
+def collect(config, cases, *, connection=None):
+    endpoint, protocol, model, token = validate_live(config, connection)
     cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
     path = endpoint.path or "/"
     if endpoint.query:
@@ -92,7 +134,8 @@ def collect(config, cases):
     for case in cases:
         question = case["turns"][0]["text"]
         start = time.perf_counter()
-        conn = cls(endpoint.hostname, endpoint.port, timeout=15)
+        local_model_demo = endpoint.hostname in ("127.0.0.1", "localhost", "::1") and endpoint.path.endswith("/ai-chat")
+        conn = cls(endpoint.hostname, endpoint.port, timeout=90 if protocol == "ollama" or local_model_demo else 15)
         try:
             record = request_reply(conn, path, protocol, model, token, question)
         except (ValueError, OSError, http.client.HTTPException) as err:
