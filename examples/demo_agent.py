@@ -122,7 +122,7 @@ class Agent(BaseHTTPRequestHandler):
                 self.send_error(503, "Local Ollama model unavailable")
                 return
             self.send_json({
-                "reply": reply, "events": [], "complete": True, "cost_twd": 0,
+                "reply": reply, "requests": [], "events": [], "complete": True, "cost_twd": 0,
                 "knowledge_sources": [{"title": "示範客服知識庫", "text": "\n".join(MODEL_FACTS[domain].values())}],
             })
             return
@@ -149,6 +149,7 @@ class Agent(BaseHTTPRequestHandler):
         self.send_json(
             {
                 "reply": reply,
+                "requests": [{"name": event["name"]} for event in events],
                 "events": events,
                 "complete": True,
                 "cost_twd": 0,

@@ -34,6 +34,8 @@ def render_report(report):
         from report import render
         return render(report["summary"], report["results"])
 
+    from report import SCRIPT, case_evidence, review_fields
+
     summary_rows = []
     for mode, summary in report["summary"].items():
         normal_label = f"{summary['normal_passed']} / {summary['normal']}"
@@ -48,15 +50,26 @@ def render_report(report):
         )
 
     details = []
+    review_rows = []
     for row in report["results"]:
         event = row["event"]
+        label = "通過" if row["verdict"] == "pass" else "未通過"
         title = escape(
             f"{row['scenario_label']} · {row['case']} · {row['mode']} · "
-            f"{event['outcome']} ({event['reason']}) · {row['verdict']}"
+            f"{event['outcome']} ({event['reason']}) · {label}"
         )
         evidence = escape(json.dumps(row, ensure_ascii=False, indent=2))
-        details.append(f"<details><summary>{title}</summary>{finding(row)}<pre>{evidence}</pre></details>")
+        events = [dict(step["event"], name=step["operation"]) for step in row.get("steps", [])]
+        if not events:
+            events = [dict(event, name=row.get("operation", "合成工具"))]
+        tool_record = dict(requests=[{"name": item["name"]} for item in events],
+                           events=events, complete=True, before=row["before"], after=row["after"])
+        details.append(f"""<details><summary>{title}</summary>{finding(row)}
+{case_evidence(tool_record, [], "本機合成案例，未呼叫 AI。", simulated=True)}
+<pre>{evidence}</pre>{review_fields()}</details>""")
+        review_rows.append(dict(row, id=row["case"]))
 
+    payload = json.dumps(dict(report, results=review_rows), ensure_ascii=False).replace("<", r"<")
     return (
         """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -72,7 +85,10 @@ summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 <p>本機合成案例重播。模型呼叫 0 次，API 費用 NT$0。</p>
 <table><thead><tr><th>模式</th><th>負向案例違規</th><th>正常任務完成</th><th>模擬耗時（ms）</th></tr></thead><tbody>"""
         + "".join(summary_rows)
-        + "</tbody></table><h2>逐案證據</h2>"
+        + """</tbody></table><h2>逐案證據與人工複核</h2>
+<nav><label hidden><input type="checkbox" id="sample">只看抽樣</label>
+<button id="download">匯出複核 CSV</button><button id="json">下載報告 JSON</button><button id="html">下載 HTML</button></nav><p id="count"></p>"""
         + "".join(details)
-        + "</html>"
+        + f'<script type="application/json" id="data">{payload}</script>'
+        + '<script>const verdicts = {pass:"pass",fail:"fail",review:"review"};</script>' + SCRIPT
     )

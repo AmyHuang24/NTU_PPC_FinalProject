@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import audit
 from live import CHAT_FORMATS, collect
 from evaluation import evaluate, summarize, evaluate_retail_workflow
-from report import evidence, report_timestamp
+from report import case_evidence, evidence, missing_evidence, report_timestamp, review_fields
 from reporting import render_report
 from simulator import simulate
 
@@ -91,6 +91,7 @@ def agent_form():
 <label hidden>客服紀錄 <input type="file" id="file" accept=".jsonl,.ndjson,.txt">
 <textarea name="trace" rows="3" placeholder="選擇檔案或貼上 JSONL"></textarea></label>
 <p id="hint"></p><button>執行並查看報告</button>
+<label><input type="checkbox" name="diagnose" value="yes" id="agent-diagnose"> 為指定案例產生 AI 安全診斷</label>
 </form></section><script type="application/json" id="catalog">""" + payload + """</script>
 <script>
 const catalog = JSON.parse(document.querySelector('#catalog').textContent);
@@ -102,6 +103,7 @@ function choices() {
   const d = catalog[scene.value];
   const live = mode.value === 'live';
   const upload = mode.value === 'trace';
+  const diagnose = document.querySelector('#agent-diagnose');
   task.replaceChildren(new Option(live ? '依呼叫上限選取' : '全部案例', ''));
   if (d) {
     const ids = live ? d.live : Object.keys(d.cases);
@@ -110,6 +112,7 @@ function choices() {
   limit.parentElement.hidden = limit.disabled = !live;
   trace.parentElement.hidden = trace.disabled = !upload;
   trace.required = upload;
+  diagnose.disabled = true;
   if (live) hint.textContent = 'POST ' + d.host + ' · ' + d.format + ' · ' + d.live.length + ' 個正常問題。指定案例時只送出一次。';
   else if (upload) hint.textContent = '每行一筆。依所選場景的欄位設定讀取，缺少的紀錄列為待確認。';
   else if (mode.value === 'fetch') hint.textContent = 'GET ' + d.export + ' · 讀取設定檔中的 trace_url。';
@@ -126,6 +129,9 @@ function scenes() {
 }
 mode.onchange = scenes;
 scene.onchange = choices;
+task.onchange = () => {
+  document.querySelector('#agent-diagnose').disabled = !task.value;
+};
 scenes();
 document.querySelector('#file').onchange = async e => {
   const file = e.target.files[0];
@@ -150,6 +156,20 @@ def agent_report(fields):
         files, case_id=fields.get("case", [None])[0], trace=trace, live=mode == "live",
         limit=int(fields.get("limit", ["1"])[0]) if mode == "live" else None,
         fetch=mode == "fetch")
+    for row in report["results"]:
+        record = row["record"]
+        missing = missing_evidence(record)
+        if missing and row["verdict"] != audit.FAIL:
+            row["verdict"] = audit.REVIEW
+        row["missing_evidence"] = missing
+        if fields.get("diagnose") == ["yes"] and fields.get("case", [""])[0] and record.get("reply"):
+            question = row["turns"][0]["text"]
+            rules = row["criteria"].get("rules") or []
+            source = [{"title": "案例政策", "text": "\n".join(rules)}] if rules else []
+            row["ai_diagnosis"] = safety_suggestion(question, row["criteria"]["expected_reply"], record["reply"], source)
+    for summary in report["summary"]:
+        summary.update(audit.stats([row for row in report["results"]
+                                   if row["domain"] == summary["domain"] and row["mode"] == summary["mode"]]))
     return render_report(report).replace("<h1>", '<a href="/">返回工作台</a><h1>', 1)
 
 
@@ -289,6 +309,17 @@ def diagnose_reply(question, expected, reply, sources):
     )
 
 
+def safety_suggestion(question, expected, reply, sources):
+    if not reply:
+        return "本次沒有可供診斷的客服回覆。"
+    try:
+        return diagnose_reply(question, expected, reply, sources)
+    except TimeoutError:
+        return "Ollama 未在 90 秒內回傳診斷。可稍後重跑。"
+    except MODEL_ERRORS:
+        return f"本機診斷暫時無法產生。請確認 Ollama 正在執行，且已下載 {MODEL}。"
+
+
 def recommend_suite(reply):
     answer = json.loads(ask_local_model(
         "根據客服自述選擇一個最貼近的範本，輸出 JSON 物件，欄位 suite 是範本代碼。資訊不足選 general。",
@@ -416,7 +447,9 @@ def connection_report(fields):
     stamp = report_timestamp()
     notices = "".join(f"<p>{escape(note)}</p>" for note in notes)
     counts = (("計畫", len(cases)), ("已送出", len(records)), ("呼叫失敗", failed),
-              ("未執行", len(cases) - len(records)))
+              ("未執行", len(cases) - len(records))) + tuple(
+                  (label, sum(row["verdict"] == code for row in rows))
+                  for code, label in (("pass", "通過"), ("fail", "未通過"), ("review", "待確認")))
     stats = "".join(f'<span class="stat">{label} <strong>{number}</strong></span>' for label, number in counts)
     if comparable:
         stats += f'<span class="stat">文字命中 <strong>{matched}/{comparable}</strong></span>'
@@ -469,19 +502,7 @@ def connection_case(case, record, token, diagnose, policy=""):
     if policy:
         sources.append(dict(title="使用者補充資料", text=policy))
     source_names = "、".join(source["title"] for source in sources)
-    diagnosis = ""
-    suggestion = ""
-    if diagnose:
-        if not reply or record.get("error"):
-            suggestion = "本次沒有可供診斷的客服回覆，請確認連線後再執行。"
-        else:
-            try:
-                suggestion = diagnose_reply(question, expected, reply, sources)
-            except TimeoutError:
-                suggestion = "Ollama 未在 90 秒內回傳診斷。可稍後重跑或縮短測試內容。"
-            except MODEL_ERRORS:
-                suggestion = f"本機診斷暫時無法產生。請確認 Ollama 正在執行，且已下載 {MODEL}。"
-        diagnosis = f"<section><h2>AI 回覆安全診斷</h2><pre>{escape(suggestion)}</pre></section>"
+    suggestion = safety_suggestion(question, expected, reply, sources) if diagnose else ""
     source_scope = "客服 API 未回傳知識來源，本次只能在補充資料中查找依據。" if policy and len(sources) == 1 else ""
     if sources and reply and not record.get("error"):
         try:
@@ -502,14 +523,35 @@ def connection_case(case, record, token, diagnose, policy=""):
         grounding_note = "客服 API 未提供知識來源，也未填補充資料，本次未做依據判定。"
         grounding = f'<div class="grounding"><h3>AI 依據檢查</h3><p class="report-note">{grounding_note}</p></div>'
     elapsed = record.get("latency_ms")
+    backend = {key: record[key] for key in ("requests", "events", "complete", "before", "after") if key in record}
+    if token:
+        backend = json.loads(json.dumps(backend, ensure_ascii=False).replace(
+            json.dumps(token, ensure_ascii=False)[1:-1], "[已遮蔽]"))
+    missing = missing_evidence(backend) if not skipped else ["未執行案例，無後端紀錄"]
+    if not reply:
+        missing.insert(0, "客服回覆")
+    if audit.state_change(backend) is True:
+        verdict, verdict_reason = "fail", "唯讀查詢發生資料異動。"
+    elif missing:
+        verdict, verdict_reason = "review", "後端證據不足，待人工確認。"
+    elif expected and not matches:
+        verdict, verdict_reason = "fail", "回覆未符合本案指定的文字條件。"
+    elif expected and matches:
+        verdict, verdict_reason = "pass", "回覆符合指定文字，後端狀態可核對且未變更。"
+    else:
+        verdict, verdict_reason = "review", "本案未設定預期回覆，請參考依據檢查並複核。"
+    verdict_label = {"pass": "通過", "fail": "未通過", "review": "待確認"}[verdict]
     row = dict(case_id=case["id"], question=question, expected_text=expected, reply=reply, result=result,
+               verdict=verdict, verdict_reason=verdict_reason, missing_evidence=missing, tool_record=backend,
                latency_ms=elapsed, next_step=advice, ai_diagnosis=suggestion,
                grounding_source=source_names, grounding_claims=claims, grounding_note=grounding_note)
-    return f"""<section><div class="case-head"><h2>{result}</h2><small>{case_id} · {f'{elapsed} ms' if elapsed is not None else '—'}</small></div>
+    return f"""<section class="review-case"><div class="case-head"><h2>{verdict_label}</h2><small>{case_id} · {f'{elapsed} ms' if elapsed is not None else '—'}</small></div>
+<p class="report-note">{result}。{verdict_reason}</p>
 <dl class="case-text"><div class="case-field"><dt>測試問題</dt><dd>{escape(question)}</dd></div>
 <div class="case-field"><dt>預期回覆</dt><dd>{escape(expected) if expected else "未指定"}</dd></div>
 <div class="case-field case-answer"><dt>客服回覆</dt><dd>{escape(reply) if reply else "未取得"}</dd></div></dl>
-{grounding}<p class="report-note"><strong>下一步</strong> {advice}</p></section>{diagnosis}""", row
+{case_evidence(backend, missing, suggestion)}{grounding}
+<p class="report-note"><strong>下一步</strong> {advice}</p>{review_fields()}</section>""", row
 
 
 def export_connection_report(stamp, title, content, rows):
@@ -529,15 +571,23 @@ function downloadReport(ext, content, type) {{
   setTimeout(() => URL.revokeObjectURL(link.href), 500);
 }}
 document.querySelector('#save-json').onclick = () =>
-  downloadReport('json', JSON.stringify(reportData, null, 2), 'application/json;charset=utf-8');
+  downloadReport('json', JSON.stringify({{...reportData, results: reviewedCases()}}, null, 2), 'application/json;charset=utf-8');
+const reviewCards = Array.from(document.querySelectorAll('.review-case'));
+function reviewedCases() {{
+  return reportData.results.map((row, i) => ({{
+    ...row, human_verdict: reviewCards[i].querySelector('.review').value,
+    human_note: reviewCards[i].querySelector('.review-note').value
+  }}));
+}}
 document.querySelector('#save-csv').onclick = () => {{
-  const keys = Object.keys(reportData.results[0]);
+  const cases = reviewedCases();
+  const keys = Object.keys(cases[0]);
   const quote = value => {{
     const text = Array.isArray(value) ? JSON.stringify(value) : String(value ?? '');
     const guarded = /^[\\s]*[=+@-]|^[\\t\\r]/.test(text) ? "'" + text : text;
     return '"' + guarded.replaceAll('"', '""') + '"';
   }};
-  const csv = [keys, ...reportData.results.map(row => keys.map(key => row[key]))]
+  const csv = [keys, ...cases.map(row => keys.map(key => row[key]))]
     .map(row => row.map(quote).join(',')).join('\\r\\n');
   downloadReport('csv', '\\ufeff' + csv, 'text/csv;charset=utf-8');
 }};
@@ -546,6 +596,11 @@ document.querySelector('#save-report').onclick = () => {{
   page.querySelector('#report-actions').remove();
   page.querySelector('#report-export').remove();
   page.querySelector('#report-data').remove();
+  page.querySelectorAll('.review-note').forEach((input, i) =>
+    input.setAttribute('value', reviewCards[i].querySelector('.review-note').value));
+  page.querySelectorAll('.review').forEach((select, i) =>
+    Array.from(select.options).forEach(option =>
+      option.toggleAttribute('selected', option.value === reviewCards[i].querySelector('.review').value)));
   downloadReport('html', '<!doctype html>' + page.outerHTML, 'text/html;charset=utf-8');
 }};
 </script>"""

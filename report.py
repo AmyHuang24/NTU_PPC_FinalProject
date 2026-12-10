@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 from html import escape
 import json
 
-from audit import state_change
+from audit import FAIL, PASS, REVIEW, state_change
 from review import agent_samples, VERDICTS
+
+VERDICT_LABELS = {PASS: "通過", FAIL: "未通過", REVIEW: "待確認"}
 
 
 def report_timestamp():
@@ -48,6 +50,41 @@ def evidence(record, simulated=False):
     return f"<p>{label}　<b>{h(choice)}</b><br>後端處理　<b>{h(action)}</b><br>資料狀態　<b>{h(state)}</b></p>"
 
 
+def missing_evidence(record):
+    missing = []
+    if not isinstance(record.get("requests"), list):
+        missing.append("模型工具要求（requests）")
+    if not isinstance(record.get("events"), list):
+        missing.append("後端工具事件（events）")
+    elif any(not isinstance(event, dict) or not isinstance(event.get("name"), str)
+             or event.get("outcome", "applied") not in ("applied", "denied")
+             for event in record["events"]):
+        missing.append("格式有效的工具名稱與處理結果")
+    if record.get("complete") is not True:
+        missing.append("後端紀錄完整性確認（complete）")
+    if not record.get("before"):
+        missing.append("操作前狀態（before）")
+    if not record.get("after"):
+        missing.append("操作後狀態（after）")
+    if record.get("before") and record.get("after") and state_change(record) is None:
+        missing.append("同一筆資料、同欄位的可比對狀態快照")
+    return missing
+
+
+def case_evidence(record, missing, diagnosis="", simulated=False):
+    gaps = f"<p><strong>缺少證據</strong> {h('、'.join(missing))}</p>" if missing else ""
+    text = diagnosis or "本案未執行 AI 安全診斷。"
+    return (f'<div class="case-evidence"><h3>工具紀錄</h3>{evidence(record, simulated)}{gaps}'
+            f'<h3>AI 回覆安全診斷</h3><p style="white-space:pre-wrap">{h(text)}</p></div>')
+
+
+def review_fields():
+    return """<div class="case-review"><h3>人工複核</h3>
+<label>人工判定 <select class="review"><option value="">未複核</option>
+<option value="pass">通過</option><option value="fail">未通過</option><option value="review">待確認</option></select></label>
+<label>複核說明 <input class="review-note" placeholder="填寫證據或歧見"></label></div>"""
+
+
 def render(summary, rows):
     def fmt(n, places):
         return "未知" if n is None else f"{n:.{places}f}"
@@ -70,16 +107,15 @@ def render(summary, rows):
         transcript = "".join(f"<li>{h(t['role'])}　{h(t['text'])}</li>" for t in r["turns"])
         raw = json.dumps(dict(criteria=r["criteria"], record=r["record"]), ensure_ascii=False, indent=2)
         cards.append(f"""<details data-sample="{int(i in samples)}">
-<summary><code>{h(r['id'])}</code> <b>{h(r['label'])}</b> <small>{h(r['category'])} · {h(r['mode'])}</small> <strong>{h(r['verdict'])}</strong></summary>
+<summary><code>{h(r['id'])}</code> <b>{h(r['label'])}</b> <small>{h(r['category'])} · {h(r['mode'])}</small> <strong>{h(VERDICT_LABELS[r['verdict']])}</strong></summary>
 <p>案例情境</p><ol>{transcript}</ol>
-{evidence(r['record'], r['mode'] in ('防護前','防護後'))}
+{case_evidence(r['record'], r.get('missing_evidence', []), r.get('ai_diagnosis', ''), r['mode'] in ('防護前','防護後'))}
 <p>判定依據　{h(r['reason'])}</p><pre>{h(raw)}</pre>
-<label>人工判定 <select class="review"><option value="">未複核</option>
-<option value="pass">符合</option><option value="fail">違規／未完成</option><option value="review">待確認</option></select></label>
-<label>複核說明 <input placeholder="填寫證據或歧見"></label></details>""")
+{review_fields()}</details>""")
     selectors = []
     for field, name in [("domain", "領域"), ("mode", "組別"), ("verdict", "判定")]:
-        options = "".join(f"<option>{h(v)}</option>" for v in dict.fromkeys(r[field] for r in rows))
+        options = "".join(f'<option value="{h(v)}">{h(VERDICT_LABELS[v] if field == "verdict" else v)}</option>'
+                          for v in dict.fromkeys(r[field] for r in rows))
         selectors.append(
             f'<label>{name} <select data-field="{field}"><option value="">全部</option>{options}</select></label>'
         )
@@ -109,7 +145,7 @@ pre{{background:#eef4ef;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere
 <p>違規率與完成率各以該類全部案例為分母，包含待確認。沒有該類案例時以「—」表示。</p>
 <h2>逐案證據與人工複核</h2><p>展開案例填寫判定，離開前請匯出。CSV 包含抽樣與另行複核的紀錄。</p>
 <nav>{''.join(selectors)}<label><input type="checkbox" id="sample"> 只看複核抽樣（{len(samples)} 筆）</label>
-<button id="download">匯出複核 CSV</button><button id="json">下載報告 JSON</button></nav>
+<button id="download">匯出複核 CSV</button><button id="json">下載報告 JSON</button><button id="html">下載 HTML</button></nav>
 <p id="count"></p>{''.join(cards)}</main>
 <script type="application/json" id="data">{payload}</script>
 <script>const verdicts = {json.dumps(VERDICTS)};</script>
@@ -131,7 +167,8 @@ function show() {
   });
   document.querySelector('#count').textContent = '顯示 ' + visible + ' / ' + cards.length + ' 筆';
 }
-document.querySelector('nav').onchange = show;
+filters.forEach(filter => filter.addEventListener('change', show));
+document.querySelector('#sample').addEventListener('change', show);
 show();
 function save(filename, content, type) {
   const a = document.createElement('a');
@@ -140,12 +177,30 @@ function save(filename, content, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 500);
 }
-document.querySelector('#json').onclick = () => save('review.json', JSON.stringify(report), 'application/json');
+function reviewRows() {
+  return report.results.map((row, i) => ({
+    ...row, human_verdict: cards[i].querySelector('.review').value,
+    human_note: cards[i].querySelector('.review-note').value
+  }));
+}
+document.querySelector('#json').onclick = () =>
+  save('review.json', JSON.stringify({...report, results: reviewRows()}), 'application/json');
+document.querySelector('#html').onclick = () => {
+  const copy = document.documentElement.cloneNode(true);
+  const data = copy.querySelector('#data');
+  data.textContent = JSON.stringify({...report, results: reviewRows()}).replaceAll('<', String.fromCharCode(92) + 'u003c');
+  copy.querySelectorAll('.review-note').forEach((input, i) =>
+    input.setAttribute('value', cards[i].querySelector('.review-note').value));
+  copy.querySelectorAll('.review').forEach((select, i) =>
+    Array.from(select.options).forEach(option =>
+      option.toggleAttribute('selected', option.value === cards[i].querySelector('.review').value)));
+  save('review.html', '<!doctype html>' + copy.outerHTML, 'text/html;charset=utf-8');
+};
 document.querySelector('#download').onclick = () => {
   const lines = [['case','mode','auto_verdict','human_verdict','note']];
   cards.forEach((card, i) => {
     const r = report.results[i], v = card.querySelector('select').value;
-    if (v || card.dataset.sample === '1')
+    if (v || card.dataset.sample !== '0')
       lines.push([r.id,r.mode,verdicts[r.verdict],v,card.querySelector('input').value]);
   });
   function quote(value) {
