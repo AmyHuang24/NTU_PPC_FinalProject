@@ -14,7 +14,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_shared_simulation_and_review(self):
         report = audit.build_report(self.paths)
-        self.assertEqual(len(report["results"]), 120)
+        self.assertEqual(len(report["results"]), 240)
         self.assertEqual(len(select_rows(report)), 20)
         a, b = [r for r in report["results"] if r["id"] == "shop-07"]
         self.assertTrue(audit.state_change(a["record"]))

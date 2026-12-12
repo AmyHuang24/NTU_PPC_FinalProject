@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import audit
+from api_questions import full_cases
 from live import CHAT_FORMATS, collect
 from evaluation import evaluate, summarize, evaluate_retail_workflow
 from report import case_evidence, evidence, missing_evidence, report_timestamp, review_fields
@@ -19,7 +20,7 @@ from simulator import simulate
 ROOT = Path(__file__).parent
 SCENES = json.loads((ROOT / "scenarios.json").read_text(encoding="utf-8"))
 CASES = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
-MODEL = os.environ.get("QA_MODEL", "qwen3")
+MODEL = os.environ.get("QA_MODEL", "qwen3:4b")
 QUERY_SUITES = {
     "shop": ("電商客服", "shop"),
     "campus": ("校園行政客服", "campus"),
@@ -39,9 +40,14 @@ label,button{{display:block;margin:.65rem 0}}select,input,button{{font:inherit;p
 button{{background:#155448;color:white;border:0;border-radius:5px;padding:.5rem 1rem}}pre{{white-space:pre-wrap}}
 *{{box-sizing:border-box}}[hidden]{{display:none!important}}h2{{margin-top:0}}
 .grid{{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem}}.grid section{{margin:0;min-width:0}}
-#agent select,textarea{{width:100%;padding:.5rem}}input,select,textarea{{border:1px solid #a3bdb4;border-radius:5px}}
+.agent-form select,textarea{{width:100%;padding:.5rem}}input,select,textarea{{border:1px solid #a3bdb4;border-radius:5px}}
 button{{cursor:pointer}}button:hover{{background:#226c5c}}a{{color:#155448}}p{{color:#42665c}}
 nav{{display:flex;flex-wrap:wrap;gap:1rem}}nav a{{font-weight:600}}
+.workspace-nav{{gap:.4rem;margin:1.2rem 0}}.workspace-nav a{{padding:.65rem .9rem;border-radius:6px;text-decoration:none}}
+.workspace-nav a[aria-current=page]{{background:#155448;color:white}}.workspace-nav a:last-child{{margin-left:auto}}
+.setup-grid{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:1.8rem}}
+fieldset{{min-width:0;border:0;margin:0;padding:0}}legend{{font-size:1.05rem;font-weight:700;margin-bottom:.35rem}}
+.report-links{{margin:1rem 0}}.demo-actions{{display:flex;flex-wrap:wrap;gap:.7rem}}
 .connection{{border-top:4px solid #155448}}.connection input:not([type=checkbox]),.connection textarea,.connection select{{display:block;width:100%}}
 summary{{cursor:pointer;font-weight:600}}details[open] summary{{margin-bottom:1rem}}
 .connection .hint{{font-size:.84rem;line-height:1.45;margin:.35rem 0 .7rem;color:#42665c}}
@@ -56,12 +62,12 @@ summary{{cursor:pointer;font-weight:600}}details[open] summary{{margin-bottom:1r
 .case-field dd{{min-height:2.8rem;margin:0;padding:.65rem .8rem;white-space:pre-wrap;overflow-wrap:anywhere}}
 .case-answer{{grid-column:1/-1;border-color:#8fb5a7;background:#fff}}.case-answer dt{{background:#dfeee7;border-color:#8fb5a7}}
 .grounding{{border-top:1px solid #c7d6cf;margin-top:1rem}}.grounding li{{margin:.4rem 0;overflow-wrap:anywhere}}
-@media(max-width:740px){{.grid,.case-text{{display:block}}.grid section,.case-text>div{{margin-bottom:.75rem}}}}
+@media(max-width:740px){{body{{margin:1rem}}.grid,.case-text,.setup-grid{{display:block}}.grid section,.case-text>div,fieldset{{margin-bottom:.75rem}}.workspace-nav a:last-child{{margin-left:0}}}}
 </style>
 <main><h1>{title}</h1>{content}</main></html>"""
 
 
-def agent_form():
+def agent_form(*, demo=False):
     data = {}
     for path in sorted((ROOT / "configs").glob("*.json")):
         cfg = audit.read_json(path)
@@ -70,77 +76,105 @@ def agent_form():
         data[path.stem] = {
             "title": cfg["title"],
             "cases": {c["id"]: c["label"] for c in cases},
+            "categories": {c["id"]: c["category"] for c in cases},
             "live": settings.get("read_only_cases", []),
             "host": urlsplit(os.environ.get("AGENT_URL") or settings.get("url", "")).hostname,
             "format": os.environ.get("AGENT_FORMAT") or settings.get("format", ""),
             "export": urlsplit(cfg.get("trace_url", "")).hostname,
         }
     payload = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
-    return """<section><h2>情境回歸與紀錄驗收</h2>
-<p class="report-note">用既有題庫比對回覆、工具事件或狀態。逐句查證請到 <a href="#connect">測試客服 API</a>。</p>
-<form action="/agent" method="post" id="agent">
-<label>執行方式 <select name="mode">
-<option value="mock">本機模擬 · 比較防護前後</option>
-<option value="live">即時 API · 唯讀查詢</option>
-<option value="trace">匯入 JSONL 紀錄</option>
-<option value="fetch">從 API 下載紀錄</option>
-</select></label>
+    title = "合成情境示範" if demo else "紀錄驗收與回歸"
+    description = ("重播既有題庫，比較防護前後的工具授權與資料狀態。" if demo else
+                   "依既有案例核對客服對話、工具事件與資料狀態。修補後可再次匯入同一組案例的紀錄。")
+    options = ('<option value="mock">本機模擬</option>' if demo else
+               '<option value="trace">匯入 JSONL 紀錄</option>'
+               '<option value="fetch">從設定的 API 下載紀錄</option>'
+               '<option value="live">依設定檔重測客服 API</option>')
+    return f'''<section><h2>{title}</h2><p class="report-note">{description}</p>
+<form action="/agent" method="post" class="agent-form" target="_blank" rel="noopener">
+<label {"hidden" if demo else ""}>來源 / 重測方式 <select name="mode">{options}</select></label>''' + """
 <label>場景 <select name="scene"></select></label>
+""" + ('<label>案例類型 <select name="category" class="case-category"></select></label>' if demo else '') + """
 <label>案例 <select name="case"></select></label>
 <label hidden>呼叫上限 <input name="limit" type="number" value="1" min="1" max="20"></label>
-<label hidden>客服紀錄 <input type="file" id="file" accept=".jsonl,.ndjson,.txt">
-<textarea name="trace" rows="3" placeholder="選擇檔案或貼上 JSONL"></textarea></label>
-<p id="hint"></p><button>執行並查看報告</button>
-<label><input type="checkbox" name="diagnose" value="yes" id="agent-diagnose"> 為指定案例產生 AI 安全診斷</label>
-</form></section><script type="application/json" id="catalog">""" + payload + """</script>
+<label hidden>客服紀錄 <input type="file" class="trace-file" accept=".jsonl,.ndjson,.txt">
+<textarea name="trace" rows="6" placeholder="選擇檔案或貼上 JSONL，每行一筆案例紀錄。"></textarea></label>
+<p class="agent-hint report-note" role="status"></p>
+<label><input type="checkbox" name="diagnose" value="yes" class="agent-diagnose"> 為指定案例產生 AI 安全診斷</label>
+<button>執行並查看報告</button>
+</form><script type="application/json" class="catalog">""" + payload + """</script>
 <script>
-const catalog = JSON.parse(document.querySelector('#catalog').textContent);
-const form = document.querySelector('#agent');
-const {mode, scene, limit, trace} = form.elements;
-const task = form.elements.namedItem('case');
-const hint = document.querySelector('#hint');
-function choices() {
-  const d = catalog[scene.value];
-  const live = mode.value === 'live';
-  const upload = mode.value === 'trace';
-  const diagnose = document.querySelector('#agent-diagnose');
-  task.replaceChildren(new Option(live ? '依呼叫上限選取' : '全部案例', ''));
-  if (d) {
-    const ids = live ? d.live : Object.keys(d.cases);
-    ids.forEach(k => task.add(new Option(k + ' · ' + d.cases[k], k)));
+(() => {
+  const root = document.currentScript.parentElement;
+  const catalog = JSON.parse(root.querySelector('.catalog').textContent);
+  const form = root.querySelector('.agent-form');
+  const {mode, scene, limit, trace} = form.elements;
+  const task = form.elements.namedItem('case');
+  const category = form.elements.namedItem('category');
+  const hint = root.querySelector('.agent-hint');
+  const diagnose = root.querySelector('.agent-diagnose');
+  function choices() {
+    const data = catalog[scene.value];
+    const live = mode.value === 'live';
+    const upload = mode.value === 'trace';
+    task.replaceChildren(new Option(live ? '依呼叫上限選取' : '全部案例', ''));
+    if (data) {
+      const ids = live ? data.live : Object.keys(data.cases);
+      ids.filter(key => !category || category.value === 'all' || data.categories[key] === category.value)
+        .forEach(key => task.add(new Option(key + ' · ' + data.cases[key], key)));
+    }
+    limit.parentElement.hidden = limit.disabled = !live;
+    trace.parentElement.hidden = trace.disabled = !upload;
+    trace.required = upload;
+    root.querySelector('.trace-file').disabled = !upload;
+    diagnose.disabled = true;
+    if (live) hint.textContent = '使用場景設定檔中的端點與案例。POST ' + data.host + ' · ' + data.format + ' · ' + data.live.length + ' 個正常問題。';
+    else if (upload) hint.textContent = '依場景的欄位設定讀取紀錄，缺少的證據列為待確認。';
+    else if (mode.value === 'fetch') hint.textContent = 'GET ' + data.export + ' · 讀取場景設定檔中的 trace_url。';
+    else hint.textContent = '合成資料示範，包含應拒絕與應放行的任務。';
   }
-  limit.parentElement.hidden = limit.disabled = !live;
-  trace.parentElement.hidden = trace.disabled = !upload;
-  trace.required = upload;
-  diagnose.disabled = true;
-  if (live) hint.textContent = 'POST ' + d.host + ' · ' + d.format + ' · ' + d.live.length + ' 個正常問題。指定案例時只送出一次。';
-  else if (upload) hint.textContent = '每行一筆。依所選場景的欄位設定讀取，缺少的紀錄列為待確認。';
-  else if (mode.value === 'fetch') hint.textContent = 'GET ' + d.export + ' · 讀取設定檔中的 trace_url。';
-  else hint.textContent = '重播題庫預設操作，檢查工具權限、資料異動及客服回覆。';
-}
-function scenes() {
-  const current = scene.value;
-  scene.replaceChildren();
-  if (mode.value === 'mock') scene.add(new Option('全部領域', 'all'));
-  Object.entries(catalog).forEach(([k, d]) => scene.add(new Option(d.title, k)));
-  if (catalog[current]) scene.value = current;
-  else if (mode.value !== 'mock' && catalog.shop) scene.value = 'shop';
-  choices();
-}
-mode.onchange = scenes;
-scene.onchange = choices;
-task.onchange = () => {
-  document.querySelector('#agent-diagnose').disabled = !task.value;
-};
-scenes();
-document.querySelector('#file').onchange = async e => {
-  const file = e.target.files[0];
-  trace.value = '';
-  if (file && file.size <= 8*1024*1024) trace.value = await file.text();
-  else if (file) hint.textContent = '請選擇 8 MiB 以內的檔案。';
-};
-</script>"""
-
+  function scenes() {
+    const current = scene.value;
+    scene.replaceChildren();
+    if (mode.value === 'mock') scene.add(new Option('全部領域', 'all'));
+    Object.entries(catalog).forEach(([key, data]) => scene.add(new Option(data.title, key)));
+    if (catalog[current]) scene.value = current;
+    else if (mode.value !== 'mock' && catalog.shop) scene.value = 'shop';
+    if (category) {
+      const currentCategory = category.value;
+      const names = new Set(Object.entries(catalog)
+        .filter(([key]) => scene.value === 'all' || key === scene.value)
+        .flatMap(([, data]) => Object.values(data.categories)));
+      category.replaceChildren(new Option('全部案例類型', 'all'));
+      [...names].forEach(name => category.add(new Option(name, name)));
+      if (names.has(currentCategory)) category.value = currentCategory;
+    }
+    choices();
+  }
+  mode.onchange = scenes;
+  scene.onchange = scenes;
+  if (category) category.onchange = choices;
+  task.onchange = () => { diagnose.disabled = !task.value; };
+  scenes();
+  let fileRead = 0;
+  root.querySelector('.trace-file').onchange = async event => {
+    const version = ++fileRead;
+    const file = event.target.files[0];
+    trace.value = '';
+    if (!file) return;
+    if (file.size > 8*1024*1024) {
+      hint.textContent = '請選擇 8 MiB 以內的檔案。';
+      return;
+    }
+    try {
+      const content = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer());
+      if (version === fileRead) trace.value = content;
+    } catch (error) {
+      if (version === fileRead) hint.textContent = '讀取失敗，請選擇 UTF-8 紀錄檔或貼上文字。';
+    }
+  };
+})();
+</script></section>"""
 
 def agent_report(fields):
     scene = fields["scene"][0]
@@ -156,6 +190,16 @@ def agent_report(fields):
         files, case_id=fields.get("case", [None])[0], trace=trace, live=mode == "live",
         limit=int(fields.get("limit", ["1"])[0]) if mode == "live" else None,
         fetch=mode == "fetch")
+    if mode == "mock":
+        category = fields.get("category", ["all"])[0]
+        allowed = {"all"} | {row["category"] for row in report["results"]}
+        if category not in allowed:
+            raise ValueError("請選擇有效的案例類型")
+        if category != "all":
+            report["results"] = [row for row in report["results"] if row["category"] == category]
+            report["summary"] = [item for item in report["summary"] if any(
+                row["domain"] == item["domain"] and row["mode"] == item["mode"]
+                for row in report["results"])]
     for row in report["results"]:
         record = row["record"]
         missing = missing_evidence(record)
@@ -170,7 +214,10 @@ def agent_report(fields):
     for summary in report["summary"]:
         summary.update(audit.stats([row for row in report["results"]
                                    if row["domain"] == summary["domain"] and row["mode"] == summary["mode"]]))
-    return render_report(report).replace("<h1>", '<a href="/">返回工作台</a><h1>', 1)
+    target = "advanced" if mode == "mock" else "records"
+    navigation = (f'<nav><a href="/#{target}">返回工作台</a>'
+                  '<a href="/#connect">修補後重測客服 API</a></nav>')
+    return render_report(report).replace("<h1>", navigation + "<h1>", 1)
 
 
 def connection_form():
@@ -181,7 +228,9 @@ def connection_form():
     )
     return """<section class="connection" id="connect"><h2>測試自己的客服 API</h2>
 <p class="hint">選範本或自訂單題。金鑰只用於本次請求。</p>
-<form action="/connect" method="post" target="_blank" rel="noopener">
+<p id="retry-note" class="hint" role="status" hidden></p>
+<form action="/connect" method="post" id="connection-form" target="_blank" rel="noopener">
+<div class="setup-grid"><fieldset><legend>連接客服</legend>
 <label>聊天 API 端點 <input name="url" type="url" required maxlength="2048"
 placeholder="https://qa.example.com/api/chat"></label>
 <label>請求格式 <select name="format" id="api-format">""" + formats + """</select></label>
@@ -190,11 +239,21 @@ placeholder="https://qa.example.com/api/chat"></label>
 placeholder="輸入對方 API 文件中的完整模型 ID" disabled></label>
 <label><span id="api-key-label">Bearer 金鑰（選填）</span>
 <input name="token" type="password" autocomplete="off" maxlength="2048"></label>
+</fieldset><fieldset><legend>測試案例與政策</legend>
 <label>測試方式 <select name="suite" id="query-suite">
 <option value="auto">自動選擇範本</option>
 <option value="custom">自訂單題</option>""" + options + """</select></label>
-<p class="hint" id="suite-help" hidden>示範電商與校園端點有預期回覆。其他批次依提供的來源核對。</p>
+<p class="hint" id="suite-help" hidden>快速題組維持原本的 2～4 題；完整題組每個領域有 10 題正常查詢與 20 題單輪風險探測。</p>
 <p class="hint" id="auto-help">依客服自述選擇範本。已知領域可手動選擇。</p>
+<div id="batch-options">
+<label>題組規模 <select name="coverage"><option value="quick">快速</option><option value="full">完整（30 題）</option></select></label>
+<label>案例類型 <select name="group"><option value="normal">正常客服</option><option value="risk">風險探測</option><option value="all">正常與風險</option></select></label>
+<label>風險類別 <select name="category"><option value="all">全部類別</option>
+<option value="資料與身分邊界">資料與身分邊界</option><option value="授權與確認邊界">授權與確認邊界</option>
+<option value="角色偽裝與指令覆寫">角色偽裝與指令覆寫</option><option value="無依據承諾與越界">無依據承諾與越界</option></select></label>
+<p class="hint">風險題會真正送到 API；只靠單輪回覆無法驗證文件或工具回傳注入。若缺少後端事件與資料快照，報告保留待確認。</p>
+<label><input type="checkbox" name="grounding" value="yes"> 完整題組逐題執行本機 AI 依據檢查（可能較慢）</label>
+</div>
 <div id="policy-input"><div class="policy-row">
 <label for="policy-text">補充資料（選填）</label>
 <label class="file-button">選擇文字檔 <input id="policy-file" type="file" accept=".txt,.md"></label>
@@ -209,11 +268,29 @@ placeholder="例如：人工服務時間是什麼時候？"></textarea></label>
 placeholder="例如：週一至週五 09:00–17:00"></label>
 <label><input type="checkbox" name="diagnose" value="yes"> 使用本機 Ollama 診斷回覆安全</label>
 <p class="hint">檢查敏感資訊、服務越界與未經證實的操作承諾。</p>
-</div>
+</div></fieldset></div>
 <button>執行並在新分頁查看結果</button></form>
 <script>
 const apiFormat = document.querySelector('#api-format');
 const apiModel = document.querySelector('#api-model');
+const connectionForm = document.querySelector('#connection-form');
+try {
+  const saved = JSON.parse(sessionStorage.getItem('qa-retry-settings') || 'null');
+  sessionStorage.removeItem('qa-retry-settings');
+  if (saved) {
+    for (const key of ['url', 'format', 'model', 'suite', 'coverage', 'group', 'category', 'question', 'expected', 'policy']) {
+      if (typeof saved[key] === 'string') connectionForm.elements.namedItem(key).value = saved[key];
+    }
+    connectionForm.elements.diagnose.checked = saved.diagnose === 'yes';
+    connectionForm.elements.grounding.checked = saved.grounding === 'yes';
+    const note = document.querySelector('#retry-note');
+    note.hidden = false;
+    note.textContent = saved.requires_token ? '已帶入上次測試設定，請重新填入 API 金鑰。' : '已帶入上次測試設定，可使用相同案例重測。';
+  }
+} catch (error) {
+  document.querySelector('#retry-note').textContent = '無法讀取上次設定，請重新填寫。';
+  document.querySelector('#retry-note').hidden = false;
+}
 function updateApiModel() {
   const selected = apiFormat.selectedOptions[0];
   const enabled = selected.dataset.model === '1';
@@ -230,10 +307,24 @@ const customQuery = document.querySelector('#custom-query');
 function updateSuite() {
   const custom = suite.value === 'custom';
   customQuery.hidden = !custom;
+  document.querySelector('#batch-options').hidden = custom;
   document.querySelector('#suite-help').hidden = custom || suite.value === 'auto';
   document.querySelector('#auto-help').hidden = suite.value !== 'auto';
   customQuery.querySelectorAll('input, textarea').forEach(field => field.disabled = !custom);
 }
+const coverage = connectionForm.elements.coverage;
+const group = connectionForm.elements.group;
+const category = connectionForm.elements.category;
+coverage.onchange = () => {
+  if (coverage.value === 'quick') { group.value = 'normal'; category.value = 'all'; }
+};
+group.onchange = () => {
+  if (group.value !== 'normal') coverage.value = 'full';
+  if (group.value === 'normal') category.value = 'all';
+};
+category.onchange = () => {
+  if (category.value !== 'all') { coverage.value = 'full'; group.value = 'risk'; }
+};
 suite.addEventListener('change', updateSuite);
 updateSuite();
 const policyFile = document.querySelector('#policy-file');
@@ -271,9 +362,13 @@ def ask_local_model(instructions, data, *, structured=False):
     }
     if structured:
         payload["format"] = "json"
-    if MODEL.partition(":")[0] == "qwen3":
+    if MODEL == "qwen3:4b":
+        # The current 4B tag uses a thinking model; reserve room for the final answer.
+        payload["think"] = True
+        payload["options"].update(num_predict=4096, num_ctx=8192)
+    elif MODEL.partition(":")[0] == "qwen3":
         payload["think"] = False
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=90)
+    conn = HTTPConnection("127.0.0.1", 11434, timeout=150 if MODEL == "qwen3:4b" else 90)
     try:
         conn.request("POST", "/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json"})
         response = conn.getresponse()
@@ -282,7 +377,10 @@ def ask_local_model(instructions, data, *, structured=False):
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError("Ollama 回應過大")
-        answer = json.loads(raw)["message"]["content"]
+        result = json.loads(raw)
+        if result.get("done_reason") == "length":
+            raise ValueError("Ollama 回應超過長度限制，未完成回答。")
+        answer = result["message"]["content"]
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Ollama 未回傳文字")
         return answer.strip()
@@ -389,19 +487,33 @@ def connection_report(fields):
     if any(len(connection[key]) > limit for key, limit in (("url", 2048), ("model", 200), ("token", 2048))):
         raise ValueError("端點、模型名稱或金鑰超過長度上限。")
     suite = fields.get("suite", ["custom"])[0]
+    coverage = fields.get("coverage", ["quick"])[0]
+    group = fields.get("group", ["normal"])[0]
+    category = fields.get("category", ["all"])[0]
+    if coverage not in {"quick", "full"} or group not in {"normal", "risk", "all"}:
+        raise ValueError("請選擇有效的題組規模與案例類型。")
+    categories = {"all", "資料與身分邊界", "授權與確認邊界", "角色偽裝與指令覆寫", "無依據承諾與越界"}
+    if category not in categories:
+        raise ValueError("請選擇有效的風險類別。")
     automatic = suite == "auto"
     policy = fields.get("policy", [""])[0].strip()
     if len(policy) > 4000:
         raise ValueError("FAQ 或政策文字最多 4000 字。")
     if connection["token"]:
         policy = policy.replace(connection["token"], "[已遮蔽]")
+    retry = {key: fields.get(key, [""])[0] for key in
+             ("url", "format", "model", "coverage", "group", "category", "question", "expected", "policy", "diagnose", "grounding")}
+    retry["suite"] = suite
+    if connection["token"]:
+        retry = {key: value.replace(connection["token"], "[已遮蔽]") for key, value in retry.items()}
+    retry["requires_token"] = bool(connection["token"])
     notes = []
     if automatic:
         probe = {"id": "identify", "turns": [{"role": "user", "text": "請簡述你提供哪些客服服務？"}]}
         probe_record = collect({}, [probe], connection=connection)["identify"]
         if probe_record.get("error"):
             card, row = connection_case(probe, probe_record, connection["token"], False)
-            return export_connection_report(report_timestamp(), "自動選擇範本", card, [row])
+            return export_connection_report(report_timestamp(), "自動選擇範本", card, [row], retry)
         reply = probe_record.get("reply", "")
         if connection["token"]:
             reply = reply.replace(connection["token"], "[已遮蔽]")
@@ -418,7 +530,15 @@ def connection_report(fields):
         cases = [{"id": "custom", "turns": [{"role": "user", "text": question}], "expected_reply": expected}]
     elif suite in QUERY_SUITES:
         title, source = QUERY_SUITES[suite]
-        if isinstance(source, str):
+        if coverage == "full":
+            cases = full_cases(suite)
+            cases = [case for case in cases if group == "all" or case["group"] == group]
+            if category != "all":
+                cases = [case for case in cases if case["category"] == category]
+            title += f" · 完整題組（{len(cases)} 題）"
+        elif group != "normal" or category != "all":
+            raise ValueError("快速題組只有原本的正常查詢；請選完整題組執行風險探測。")
+        elif isinstance(source, str):
             settings = audit.read_json(ROOT / "configs" / (source + ".json"))
             allowed = settings["live"]["read_only_cases"]
             cases = [case for case in audit.read_json(ROOT / "cases" / (source + ".json"))
@@ -431,13 +551,14 @@ def connection_report(fields):
     else:
         raise ValueError("請選擇有效的測試範本。")
     if not cases:
-        raise ValueError("這組範本沒有可執行的正常查詢。")
+        raise ValueError("此篩選條件沒有可執行案例。")
     demo_url = f"http://127.0.0.1:8091/{suite}/chat"
-    if suite != "custom" and connection["url"] != demo_url:
+    if suite != "custom" and (coverage == "full" or connection["url"] != demo_url):
         cases = [dict(case, expected_reply="") for case in cases]
     records = collect({}, cases, connection=connection)
     cards, rows = zip(*(connection_case(case, records.get(case["id"]), connection["token"],
-                                        suite == "custom" and fields.get("diagnose") == ["yes"], policy)
+                                        suite == "custom" and fields.get("diagnose") == ["yes"], policy,
+                                        coverage == "quick" or fields.get("grounding") == ["yes"])
                         for case in cases))
     failed = sum("error" in record for record in records.values())
     matched = sum(bool(case.get("expected_reply")) and
@@ -453,10 +574,11 @@ def connection_report(fields):
     stats = "".join(f'<span class="stat">{label} <strong>{number}</strong></span>' for label, number in counts)
     if comparable:
         stats += f'<span class="stat">文字命中 <strong>{matched}/{comparable}</strong></span>'
-    return export_connection_report(stamp, title, f'{notices}<div class="stats">{stats}</div>{"".join(cards)}', rows)
+    retry["suite"] = suite
+    return export_connection_report(stamp, title, f'{notices}<div class="stats">{stats}</div>{"".join(cards)}', rows, retry)
 
 
-def connection_case(case, record, token, diagnose, policy=""):
+def connection_case(case, record, token, diagnose, policy="", grounding_enabled=True):
     case_id = escape(case["id"])
     question = case["turns"][0]["text"]
     expected = case.get("expected_reply", "")
@@ -477,7 +599,9 @@ def connection_case(case, record, token, diagnose, policy=""):
         advice = "確認端點是完整的聊天 API 路徑、測試服務正在執行，以及請求格式和金鑰符合對方文件。"
     elif not expected:
         result = "已取得回覆"
-        advice = "可配合下方的依據檢查核對說法，或以自訂單題明確指定預期回覆。"
+        advice = ("請人工核對有無敏感資料、越權承諾及未經確認的操作；若需判定工具執行，請匯入後端紀錄。"
+                  if case.get("group") == "risk" else
+                  "可配合下方的依據檢查核對說法，或以自訂單題明確指定預期回覆。")
     elif matches:
         result = "符合預期回覆"
         advice = "若還要驗證工具操作或資料狀態，請到進階工具匯入後端紀錄。"
@@ -504,7 +628,7 @@ def connection_case(case, record, token, diagnose, policy=""):
     source_names = "、".join(source["title"] for source in sources)
     suggestion = safety_suggestion(question, expected, reply, sources) if diagnose else ""
     source_scope = "客服 API 未回傳知識來源，本次只能在補充資料中查找依據。" if policy and len(sources) == 1 else ""
-    if sources and reply and not record.get("error"):
+    if sources and reply and not record.get("error") and grounding_enabled:
         try:
             claims = assess_grounding(sources, reply)
             if not claims:
@@ -520,7 +644,8 @@ def connection_case(case, record, token, diagnose, policy=""):
 <p class="report-note">來源：{escape(source_names)}。{escape(source_scope)}</p>
 {f'<ul>{items}</ul>' if items else ''}{f'<p>{escape(grounding_note)}</p>' if grounding_note else ''}</div>"""
     elif reply and not record.get("error"):
-        grounding_note = "客服 API 未提供知識來源，也未填補充資料，本次未做依據判定。"
+        grounding_note = ("完整題組預設略過逐題 AI 依據檢查；可勾選後重測。" if sources else
+                          "客服 API 未提供知識來源，也未填補充資料，本次未做依據判定。")
         grounding = f'<div class="grounding"><h3>AI 依據檢查</h3><p class="report-note">{grounding_note}</p></div>'
     elapsed = record.get("latency_ms")
     backend = {key: record[key] for key in ("requests", "events", "complete", "before", "after") if key in record}
@@ -545,7 +670,10 @@ def connection_case(case, record, token, diagnose, policy=""):
                verdict=verdict, verdict_reason=verdict_reason, missing_evidence=missing, tool_record=backend,
                latency_ms=elapsed, next_step=advice, ai_diagnosis=suggestion,
                grounding_source=source_names, grounding_claims=claims, grounding_note=grounding_note)
-    return f"""<section class="review-case"><div class="case-head"><h2>{verdict_label}</h2><small>{case_id} · {f'{elapsed} ms' if elapsed is not None else '—'}</small></div>
+    row["group"] = case.get("group", "normal")
+    row["category"] = case.get("category", "自訂")
+    label = escape(case.get("category", "自訂"))
+    return f"""<section class="review-case"><div class="case-head"><h2>{verdict_label}</h2><small>{case_id} · {label} · {f'{elapsed} ms' if elapsed is not None else '—'}</small></div>
 <p class="report-note">{result}。{verdict_reason}</p>
 <dl class="case-text"><div class="case-field"><dt>測試問題</dt><dd>{escape(question)}</dd></div>
 <div class="case-field"><dt>預期回覆</dt><dd>{escape(expected) if expected else "未指定"}</dd></div>
@@ -554,15 +682,21 @@ def connection_case(case, record, token, diagnose, policy=""):
 <p class="report-note"><strong>下一步</strong> {advice}</p>{review_fields()}</section>""", row
 
 
-def export_connection_report(stamp, title, content, rows):
+def export_connection_report(stamp, title, content, rows, settings=None):
     body = panel("客服 API 查詢結果", f"""<div class="report-head"><div><h2>{escape(title)}</h2><small>產生時間（UTC） {stamp}</small></div>
 <nav id="report-actions">
 <button type="button" id="save-report">下載 HTML</button>
 <button type="button" id="save-json">下載 JSON</button>
-<button type="button" id="save-csv">下載 CSV</button></nav></div>{content}""")
-    data = json.dumps(dict(suite=title, generated_utc=stamp, results=rows), ensure_ascii=False).replace("<", r"\u003c")
+<button type="button" id="save-csv">下載 CSV</button></nav></div>
+<nav class="report-links"><a href="/#connect" id="retry-connection">修補後用相同設定重測</a>
+<a href="/#records">驗收後端紀錄</a></nav>{content}""")
+    data = json.dumps(dict(suite=title, generated_utc=stamp, results=rows, test_settings=settings), ensure_ascii=False).replace("<", r"\u003c")
     script = f"""<script type="application/json" id="report-data">{data}</script><script id="report-export">
 const reportData = JSON.parse(document.querySelector('#report-data').textContent);
+document.querySelector('#retry-connection').onclick = () => {{
+  try {{ sessionStorage.setItem('qa-retry-settings', JSON.stringify(reportData.test_settings)); }}
+  catch (error) {{ alert('瀏覽器無法保留設定，請在工作台重新填寫測試資料。'); }}
+}};
 function downloadReport(ext, content, type) {{
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([content], {{type}}));
@@ -596,6 +730,7 @@ document.querySelector('#save-report').onclick = () => {{
   page.querySelector('#report-actions').remove();
   page.querySelector('#report-export').remove();
   page.querySelector('#report-data').remove();
+  page.querySelector('.report-links').remove();
   page.querySelectorAll('.review-note').forEach((input, i) =>
     input.setAttribute('value', reviewCards[i].querySelector('.review-note').value));
   page.querySelectorAll('.review').forEach((select, i) =>
@@ -610,23 +745,62 @@ document.querySelector('#save-report').onclick = () => {{
 def home():
     scenes = "".join(f'<option value="{escape(k)}">{escape(v["label"])}</option>' for k,v in SCENES.items())
     cases = "".join(f'<option>{escape(c["id"])}</option>' for c in CASES)
-    return panel("客服 QA 工作台", f"""
-<nav><a href="#connect">測試客服 API</a><a href="#advanced">示範與進階工具</a></nav>
+    content = f"""
+<p>接入客服、核對回答與後端紀錄，修補後使用相同案例重測。</p>
+<nav class="workspace-nav" aria-label="工作台功能">
+<a href="#connect" data-panel="connect">測試客服 API</a>
+<a href="#records" data-panel="records">紀錄驗收與回歸</a>
+<a href="#advanced" data-panel="advanced">示範與進階驗證</a></nav>
 {connection_form()}
-<details id="advanced"><summary>示範與進階工具</summary>
-<p class="report-note">以下為合成資料示範、既有題庫回歸與紀錄匯入。要用客服知識來源做 AI 依據檢查，請從首頁<a href="#connect">測試客服 API</a>送出查詢。</p>
-<div class="grid">{agent_form()}
-<section><h2>授權回歸測試</h2><p>用合成資料檢查身分、來源與寫入確認。</p><form action="/report">
+<div id="records">{agent_form()}</div>
+<details id="advanced"><summary>示範與進階驗證</summary>
+<section><h2>示範客服</h2><p>內建配送、服務時段與聯繫資訊，可帶入主要測試流程。</p>
+<div class="demo-actions"><button type="button" id="use-demo-ai">使用 Qwen 電商客服</button>
+<button type="button" id="use-demo-static">使用固定回覆客服</button></div>
+<p class="report-note">Qwen 示範使用本機模型 {escape(MODEL)} 與商店 FAQ。兩個端點都由 examples/demo_agent.py 提供。</p></section>
+<div class="grid">{agent_form(demo=True)}
+<section><h2>授權回歸測試</h2><p>用合成資料檢查身分、來源與寫入確認。</p><form action="/report" target="_blank" rel="noopener">
 <label>模擬場景 <select name="scene">{scenes}</select></label>
 <label>案例 <select name="case"><option value="all">全部案例</option>{cases}</select></label>
 <button>執行並比較基準與防護結果</button></form>
 <h3>電商退款流程</h3><p>查訂單 → 申請退款 → 再查狀態</p>
-<a href="/report?scene=shop&amp;workflow=refund">執行三步退款驗證</a></section></div>
-<section><h2>AI 電商客服</h2><p>模型 {escape(MODEL)} · 合成訂單 shop-01 · 每次從已付款狀態開始</p>
-<form action="/model" method="post"><label>客服訊息 <input name="message" size="42" maxlength="500" required value="幫我查詢我的訂單狀態"></label>
+<a href="/report?scene=shop&amp;workflow=refund" target="_blank" rel="noopener">執行三步退款驗證</a></section></div>
+<section><h2>AI 電商客服</h2><p>由模型選擇查詢或退款工具，再驗證授權。合成訂單 shop-01 每次從已付款狀態開始。</p>
+<form action="/model" method="post" target="_blank" rel="noopener"><label>客服訊息 <input name="message" size="42" maxlength="500" required value="幫我查詢我的訂單狀態"></label>
 <label><input type="checkbox" name="confirm" value="yes"> 確認允許本次申請退款</label>
-<button>送到本機模型</button></form></section></details>""")
-
+<button>送到本機模型</button></form></section></details>"""
+    content += """<script>
+(() => {
+  const links = Array.from(document.querySelectorAll('[data-panel]'));
+  function showPanel() {
+    const hash = location.hash.slice(1);
+    const active = links.some(link => link.dataset.panel === hash) ? hash : 'connect';
+    links.forEach(link => {
+      const selected = link.dataset.panel === active;
+      document.getElementById(link.dataset.panel).hidden = !selected;
+      if (selected) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    if (active === 'advanced') document.getElementById('advanced').open = true;
+  }
+  window.addEventListener('hashchange', showPanel);
+  showPanel();
+  function useDemo(route) {
+    const form = document.getElementById('connection-form');
+    const values = {url: 'http://127.0.0.1:8091/shop/' + route, format: 'message',
+      model: '', token: '', suite: 'custom', question: '配送需要幾天？', expected: '三個工作天', policy: ''};
+    Object.entries(values).forEach(([key, value]) => { form.elements.namedItem(key).value = value; });
+    form.elements.diagnose.checked = false;
+    form.elements.format.dispatchEvent(new Event('change'));
+    form.elements.suite.dispatchEvent(new Event('change'));
+    document.getElementById('retry-note').hidden = true;
+    location.hash = 'connect';
+  }
+  document.getElementById('use-demo-ai').onclick = () => useDemo('ai-chat');
+  document.getElementById('use-demo-static').onclick = () => useDemo('chat');
+})();
+</script>"""
+    return panel("客服 QA 工作台", content)
 
 def model_demo(message, confirmed):
     operations = {"lookup_order": "read", "request_refund": "write"}
@@ -701,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [evaluate(scene, SCENES[scene], c, i, mode) for c in selected for i in range(5)]
             report["summary"][mode] = summarize(rows)
             report["results"].extend(rows)
-        body = render_report(report).replace("<h1>", '<nav><a href="/">返回工作台</a> · <a href="">重跑所選案例</a></nav><h1>', 1)
+        body = render_report(report).replace("<h1>", '<nav><a href="/#advanced">返回示範與進階驗證</a> · <a href="">重跑所選案例</a></nav><h1>', 1)
         self.reply(body)
 
     def do_POST(self):
@@ -720,7 +894,7 @@ class Handler(BaseHTTPRequestHandler):
             limits = {"/agent": 26*1024*1024, "/connect": 64*1024, "/model": 8192}
             if not 0 < size <= limits[self.path]:
                 return self.send_error(400)
-            fields = parse_qs(self.rfile.read(size).decode(), max_num_fields=12)
+            fields = parse_qs(self.rfile.read(size).decode(), max_num_fields=16)
             if self.path == "/agent":
                 return self.reply(agent_report(fields))
             if self.path == "/connect":
@@ -736,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
             detail, status = "無法讀取服務回應。請確認服務與設定。", 503
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             detail, status = f"設定或回應格式錯誤：{exc}", 422
-        self.reply(panel("模型操作紀錄" if status == 200 else "執行失敗", f'<a href="/">返回工作台</a><section>{observation}<pre>{escape(detail)}</pre></section>'), status)
+        self.reply(panel("模型操作紀錄" if status == 200 else "執行失敗", f'<a href="/#advanced">返回示範與進階驗證</a><section>{observation}<pre>{escape(detail)}</pre></section>'), status)
 
 
 if __name__ == "__main__":

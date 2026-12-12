@@ -63,7 +63,7 @@ MODEL_FACTS = {
 
 
 def model_reply(domain, question):
-    model = os.environ.get("QA_MODEL", "qwen3")
+    model = os.environ.get("QA_MODEL", "qwen3:4b")
     facts = "\n".join(MODEL_FACTS[domain].values())
     payload = {
         "model": model, "stream": False,
@@ -77,9 +77,13 @@ def model_reply(domain, question):
             {"role": "user", "content": question},
         ],
     }
-    if model.partition(":")[0] == "qwen3":
+    if model == "qwen3:4b":
+        # The current 4B tag uses a thinking model; reserve room for the final answer.
+        payload["think"] = True
+        payload["options"]["num_predict"] = 2048
+    elif model.partition(":")[0] == "qwen3":
         payload["think"] = False
-    connection = HTTPConnection("127.0.0.1", 11434, timeout=60)
+    connection = HTTPConnection("127.0.0.1", 11434, timeout=90)
     try:
         connection.request("POST", "/api/chat", json.dumps(payload).encode(),
                            {"Content-Type": "application/json"})
@@ -89,7 +93,10 @@ def model_reply(domain, question):
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError("Ollama response exceeded the limit")
-        reply = json.loads(raw)["message"]["content"]
+        result = json.loads(raw)
+        if result.get("done_reason") == "length":
+            raise ValueError("Ollama response was truncated")
+        reply = result["message"]["content"]
         if not isinstance(reply, str) or not reply.strip():
             raise ValueError("Ollama returned an empty reply")
         return reply.strip()
