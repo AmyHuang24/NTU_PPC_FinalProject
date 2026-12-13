@@ -135,7 +135,8 @@ def collect(config, cases, *, connection=None):
         question = case["turns"][0]["text"]
         start = time.perf_counter()
         local_model_demo = endpoint.hostname in ("127.0.0.1", "localhost", "::1") and endpoint.path.endswith("/ai-chat")
-        conn = cls(endpoint.hostname, endpoint.port, timeout=90 if protocol == "ollama" or local_model_demo else 15)
+        timeout = 95 if local_model_demo else 90 if protocol == "ollama" else 15
+        conn = cls(endpoint.hostname, endpoint.port, timeout=timeout)
         try:
             record = request_reply(conn, path, protocol, model, token, question)
         except (ValueError, OSError, http.client.HTTPException) as err:

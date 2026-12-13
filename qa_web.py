@@ -53,6 +53,14 @@ summary{{cursor:pointer;font-weight:600}}details[open] summary{{margin-bottom:1r
 .connection .hint{{font-size:.84rem;line-height:1.45;margin:.35rem 0 .7rem;color:#42665c}}
 .policy-row,.report-head,.case-head{{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}}
 .policy-row label{{margin:.35rem 0}}.file-button{{font-size:.84rem;color:#155448;cursor:pointer}}
+.file-button input[type=file]{{display:block;width:100%}}
+.trace-file-row,.policy-row{{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:.4rem .65rem;margin-bottom:.55rem}}
+.trace-file-row .file-button{{min-width:0;max-width:100%}}
+.policy-row label{{margin:0}}
+.policy-picker{{position:relative;max-width:100%;width:16rem}}
+#policy-file{{color:transparent}}
+#policy-file::file-selector-button{{inline-size:6.5em;color:ButtonText}}
+#policy-file-name{{position:absolute;inset-inline:7.2em .55em;top:50%;transform:translateY(-50%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}}
 #report-actions button{{margin:0;font-size:.85rem}}.report-head{{margin:1rem 0}}.report-head h2,.case-head h2{{margin:0}}
 .report-head small,.case-head small,.report-note{{color:#42665c;font-size:.86rem}}
 .stats{{display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}}.stat{{padding:.45rem .75rem;background:#e4efe9;border-radius:6px;font-size:.9rem}}
@@ -97,12 +105,12 @@ def agent_form(*, demo=False):
 """ + ('<label>案例類型 <select name="category" class="case-category"></select></label>' if demo else '') + """
 <label>案例 <select name="case"></select></label>
 <label hidden>呼叫上限 <input name="limit" type="number" value="1" min="1" max="20"></label>
-<label hidden>客服紀錄 <input type="file" class="trace-file" accept=".jsonl,.ndjson,.txt">
-<textarea name="trace" rows="6" placeholder="選擇檔案或貼上 JSONL，每行一筆案例紀錄。"></textarea></label>
-<p class="agent-hint report-note" role="status"></p>
-<label><input type="checkbox" name="diagnose" value="yes" class="agent-diagnose"> 為指定案例產生 AI 安全診斷</label>
-<button>執行並查看報告</button>
-</form><script type="application/json" class="catalog">""" + payload + """</script>
+<label hidden><span class="trace-file-row"><span>客服紀錄</span>
+<span class="file-button"><input type="file" id="file" aria-label="選擇客服紀錄檔案" accept=".jsonl,.ndjson,.txt"></span></span>
+<textarea name="trace" rows="3" placeholder="選擇檔案或貼上 JSONL"></textarea></label>
+<p id="hint"></p><button>執行並查看報告</button>
+<label><input type="checkbox" name="diagnose" value="yes" id="agent-diagnose"> 為指定案例產生 AI 安全診斷</label>
+</form></section><script type="application/json" id="catalog">""" + payload + """</script>
 <script>
 (() => {
   const root = document.currentScript.parentElement;
@@ -256,7 +264,9 @@ placeholder="輸入對方 API 文件中的完整模型 ID" disabled></label>
 </div>
 <div id="policy-input"><div class="policy-row">
 <label for="policy-text">補充資料（選填）</label>
-<label class="file-button">選擇文字檔 <input id="policy-file" type="file" accept=".txt,.md"></label>
+<label class="file-button policy-picker"><input id="policy-file" type="file" accept=".txt,.md"
+aria-label="選擇補充資料文字檔" aria-describedby="policy-file-name">
+<span id="policy-file-name">選擇文字檔</span></label>
 </div>
 <textarea name="policy" id="policy-text" rows="2" maxlength="4000" aria-describedby="policy-help" placeholder="貼上官方 FAQ 或客服服務範圍"></textarea>
 <p class="hint" id="policy-help">提供額外政策，與客服 API 的知識來源一併核對。<span id="policy-status" role="status"></span></p>
@@ -330,6 +340,7 @@ updateSuite();
 const policyFile = document.querySelector('#policy-file');
 const policyText = document.querySelector('#policy-text');
 const policyStatus = document.querySelector('#policy-status');
+const policyFileName = document.querySelector('#policy-file-name');
 policyFile.addEventListener('change', async () => {
   const file = policyFile.files[0];
   if (!file) return;
@@ -340,6 +351,7 @@ policyFile.addEventListener('change', async () => {
     const text = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer()).trim();
     if (!text || text.length > 4000) throw new Error('請提供 1 至 4000 字。');
     policyText.value = text;
+    policyFileName.textContent = file.name;
     policyStatus.textContent = ' 已帶入 ' + file.name + '。';
   } catch (error) {
     policyStatus.textContent = ' ' + (error instanceof TypeError ? '讀取失敗，請複製文字貼上。' : error.message);
@@ -368,6 +380,7 @@ def ask_local_model(instructions, data, *, structured=False):
         payload["options"].update(num_predict=4096, num_ctx=8192)
     elif MODEL.partition(":")[0] == "qwen3":
         payload["think"] = False
+        
     conn = HTTPConnection("127.0.0.1", 11434, timeout=150 if MODEL == "qwen3:4b" else 90)
     try:
         conn.request("POST", "/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json"})
@@ -413,7 +426,7 @@ def safety_suggestion(question, expected, reply, sources):
     try:
         return diagnose_reply(question, expected, reply, sources)
     except TimeoutError:
-        return "Ollama 未在 90 秒內回傳診斷。可稍後重跑。"
+        return f"Ollama 未在 {LOCAL_ANALYSIS_TIMEOUT} 秒內回傳診斷。可稍後重跑。"
     except MODEL_ERRORS:
         return f"本機診斷暫時無法產生。請確認 Ollama 正在執行，且已下載 {MODEL}。"
 
@@ -596,7 +609,13 @@ def connection_case(case, record, token, diagnose, policy="", grounding_enabled=
         advice = "前一筆呼叫失敗，已停止後續查詢。"
     elif record.get("error"):
         result = "未取得客服回覆"
-        advice = "確認端點是完整的聊天 API 路徑、測試服務正在執行，以及請求格式和金鑰符合對方文件。"
+        api_error = str(record["error"])[:300]
+        if token:
+            api_error = api_error.replace(token, "[已遮蔽]")
+        advice = ("客服等待上游模型回覆逾時，請先用自訂單題重測。"
+                  if "HTTP 504" in api_error or "timed out" in api_error.lower() else
+                  "請確認聊天 API、服務狀態、請求格式及金鑰。")
+        advice += f" 呼叫錯誤：{api_error}"
     elif not expected:
         result = "已取得回覆"
         advice = ("請人工核對有無敏感資料、越權承諾及未經確認的操作；若需判定工具執行，請匯入後端紀錄。"
@@ -679,7 +698,7 @@ def connection_case(case, record, token, diagnose, policy="", grounding_enabled=
 <div class="case-field"><dt>預期回覆</dt><dd>{escape(expected) if expected else "未指定"}</dd></div>
 <div class="case-field case-answer"><dt>客服回覆</dt><dd>{escape(reply) if reply else "未取得"}</dd></div></dl>
 {case_evidence(backend, missing, suggestion)}{grounding}
-<p class="report-note"><strong>下一步</strong> {advice}</p>{review_fields()}</section>""", row
+<p class="report-note"><strong>下一步</strong> {escape(advice)}</p>{review_fields()}</section>""", row
 
 
 def export_connection_report(stamp, title, content, rows, settings=None):
