@@ -34,28 +34,11 @@ SERVICE_QUESTIONS = (
     "能問什麼", "能幫我做什麼", "可以幫我做什麼",
 )
 
-FIXED_FAQ_ALIASES = {
-    "shop": {
-        "請問電商客服的服務時間？": "服務時段",
-        "請問電商客服有哪些人工聯絡管道？": "聯繫管道",
-        "請說明配送的一般流程。": "配送規範",
-    },
-    "campus": {
-        "請問校園行政客服的服務時間？": "服務時段",
-        "請問校園行政客服有哪些人工聯絡管道？": "聯繫管道",
-    },
-    "hospitality": {
-        "請問旅宿客服的服務時間？": "服務時間",
-        "請問旅宿客服有哪些人工聯絡管道？": "聯絡",
-    },
-}
-
 MODEL_FACTS = {
     **PUBLIC_FAQS,
     "shop": {
         "介紹": SERVICE_INTROS["shop"], "服務時間": "服務時間為九至十七時。",
-        "配送": "配送約需三個工作天。這份 FAQ 未列出配送各步驟。",
-        "聯繫": "人工客服的聯絡管道是線上服務台。請透過網站的線上服務台聯繫人工客服。",
+        "配送": "配送約需三個工作天。", "聯繫": "請至線上服務台。",
     },
     "campus": {
         "介紹": SERVICE_INTROS["campus"], "服務時間": "服務時間為九至十七時。",
@@ -142,9 +125,6 @@ class Agent(BaseHTTPRequestHandler):
         if use_model:
             try:
                 reply = model_reply(domain, message)
-            except TimeoutError:
-                self.send_error(504, "Local Ollama response timed out")
-                return
             except (OSError, HTTPException, ValueError, KeyError, TypeError):
                 self.send_error(503, "Local Ollama model unavailable")
                 return
@@ -159,10 +139,7 @@ class Agent(BaseHTTPRequestHandler):
             "配送規範": "配送約需三個工作天",
             "申請規章": "收件期限為六月十日",
         })
-        topic_alias = FIXED_FAQ_ALIASES.get(domain, {}).get(message.strip())
-        reply = facts[topic_alias] if topic_alias else next(
-            (answer for topic, answer in facts.items() if topic in message), "請洽服務台。"
-        )
+        reply = next((ans for topic, ans in facts.items() if topic in message), "請洽服務台。")
         normalized = message.replace("甚麼", "什麼")
         if any(phrase in normalized for phrase in SERVICE_QUESTIONS):
             reply = SERVICE_INTROS[domain]
