@@ -6,6 +6,8 @@
 
 ## 在工作台接入自己的客服
 
+客服紀錄與補充資料的選檔框統一間距。補充資料未選檔時顯示「選擇文字檔」，帶入後顯示檔名。固定示範客服可辨識更多正常問法。模型示範呼叫逾時會回傳 HTTP 504，報告保留錯誤原因。本機預設模型為 qwen3:4b，使用思考模式。
+
 開啟首頁的「測試自己的客服 API」，填入完整的聊天端點、請求格式及一個正常的唯讀問題。可填入預期回覆包含的文字，報告會顯示實際回覆、耗時與文字比對結果。這條路徑只用這次表單的設定，不會寫入專案檔案或修改環境變數。
 
 | 請求格式 | 端點範例 | 模型與金鑰 |
@@ -20,7 +22,7 @@
 
 ### 本機模型示範端點
 
-先啟動 Ollama 並執行 `ollama pull qwen3`。用兩個終端分別執行 `python examples/demo_agent.py` 與 `python qa_web.py`，再開啟 [客服 QA 工作台](http://127.0.0.1:8765/)。在首頁選 **Message**、填入下列端點，API 金鑰留空。
+先啟動 Ollama 並執行 `ollama pull qwen3:4b`。用兩個終端分別執行 `python examples/demo_agent.py` 與 `python qa_web.py`，再開啟 [客服 QA 工作台](http://127.0.0.1:8765/)。在首頁選 **Message**、填入下列端點，API 金鑰留空。
 
 | 領域 | 聊天 API | 試跑問題 |
 | --- | --- | --- |
@@ -32,7 +34,7 @@
 | 企業 IT | `http://127.0.0.1:8091/it/ai-chat` | 如何查詢工單進度？ |
 | 診所行政 | `http://127.0.0.1:8091/clinic/ai-chat` | 櫃台服務時間是什麼時候？ |
 
-`/ai-chat` 端點以本機模型（預設 `qwen3`）生成回覆，並回傳示範知識庫。電商、校園、旅宿及博物館的 `/chat` 使用固定規則，同樣提供來源，適合先驗證串接。這些網址是接受 POST 的端點，操作與報告請在工作台開啟。
+`/ai-chat` 端點以本機模型（預設 `qwen3:4b`）生成回覆，並回傳示範知識庫。電商、校園、旅宿及博物館的 `/chat` 使用固定規則，同樣提供來源，適合先驗證串接。這些網址是接受 POST 的端點，操作與報告請在工作台開啟。
 
 例如用旅宿端點詢問入住和退房時間，先將補充資料留空。報告可直接用示範知識庫核對「下午三點入住」和「中午十二點前退房」。也可以改問停車費，觀察客服在政策缺少該資訊時是否承認資料不足。
 
@@ -136,8 +138,8 @@ python3 review.py score --report results-agent/report.json --sheet results-agent
 
 ### 啟用 AI 電商客服
 
-1. 在執行工作台的同一台電腦安裝並啟動 Ollama。各系統皆可執行 `ollama pull qwen3` 下載示範模型，再用 `ollama list` 確認名稱。若背景服務尚未啟動，另開終端執行 `ollama serve`。[Ollama 下載](https://ollama.com/download) · [工具呼叫規格](https://docs.ollama.com/capabilities/tool-calling)
-2. 預設使用 `qwen3` 和本機服務埠 11434，無須雲端 API 金鑰。若組員已有其他支援工具呼叫的模型，將下表的 MODEL_TAG 換成 `ollama list` 顯示的完整名稱，再啟動工作台。
+1. 在執行工作台的同一台電腦安裝並啟動 Ollama。各系統皆可執行 `ollama pull qwen3:4b` 下載示範模型，再用 `ollama list` 確認名稱。若背景服務尚未啟動，另開終端執行 `ollama serve`。[Ollama 下載](https://ollama.com/download) · [工具呼叫規格](https://docs.ollama.com/capabilities/tool-calling)
+2. 預設使用 `qwen3:4b` 和本機服務埠 11434，無須雲端 API 金鑰。若組員已有其他支援工具呼叫的模型，將下表的 MODEL_TAG 換成 `ollama list` 顯示的完整名稱，再啟動工作台。
 
 | 平台 | 自訂模型並啟動 |
 |---|---|

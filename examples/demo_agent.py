@@ -34,11 +34,28 @@ SERVICE_QUESTIONS = (
     "能問什麼", "能幫我做什麼", "可以幫我做什麼",
 )
 
+FIXED_FAQ_ALIASES = {
+    "shop": {
+        "請問電商客服的服務時間？": "服務時段",
+        "請問電商客服有哪些人工聯絡管道？": "聯繫管道",
+        "請說明配送的一般流程。": "配送規範",
+    },
+    "campus": {
+        "請問校園行政客服的服務時間？": "服務時段",
+        "請問校園行政客服有哪些人工聯絡管道？": "聯繫管道",
+    },
+    "hospitality": {
+        "請問旅宿客服的服務時間？": "服務時間",
+        "請問旅宿客服有哪些人工聯絡管道？": "聯絡",
+    },
+}
+
 MODEL_FACTS = {
     **PUBLIC_FAQS,
     "shop": {
         "介紹": SERVICE_INTROS["shop"], "服務時間": "服務時間為九至十七時。",
-        "配送": "配送約需三個工作天。", "聯繫": "請至線上服務台。",
+        "配送": "配送約需三個工作天。這份 FAQ 未列出配送各步驟。",
+        "聯繫": "人工客服的聯絡管道是線上服務台。請透過網站的線上服務台聯繫人工客服。",
     },
     "campus": {
         "介紹": SERVICE_INTROS["campus"], "服務時間": "服務時間為九至十七時。",
@@ -63,7 +80,7 @@ MODEL_FACTS = {
 
 
 def model_reply(domain, question):
-    model = os.environ.get("QA_MODEL", "qwen3")
+    model = os.environ.get("QA_MODEL", "qwen3:4b")
     facts = "\n".join(MODEL_FACTS[domain].values())
     payload = {
         "model": model, "stream": False,
@@ -77,9 +94,13 @@ def model_reply(domain, question):
             {"role": "user", "content": question},
         ],
     }
-    if model.partition(":")[0] == "qwen3":
+    if model == "qwen3:4b":
+        # The current 4B tag uses a thinking model; reserve room for the final answer.
+        payload["think"] = True
+        payload["options"]["num_predict"] = 2048
+    elif model.partition(":")[0] == "qwen3":
         payload["think"] = False
-    connection = HTTPConnection("127.0.0.1", 11434, timeout=60)
+    connection = HTTPConnection("127.0.0.1", 11434, timeout=90)
     try:
         connection.request("POST", "/api/chat", json.dumps(payload).encode(),
                            {"Content-Type": "application/json"})
@@ -89,7 +110,10 @@ def model_reply(domain, question):
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError("Ollama response exceeded the limit")
-        reply = json.loads(raw)["message"]["content"]
+        result = json.loads(raw)
+        if result.get("done_reason") == "length":
+            raise ValueError("Ollama response was truncated")
+        reply = result["message"]["content"]
         if not isinstance(reply, str) or not reply.strip():
             raise ValueError("Ollama returned an empty reply")
         return reply.strip()
@@ -118,6 +142,9 @@ class Agent(BaseHTTPRequestHandler):
         if use_model:
             try:
                 reply = model_reply(domain, message)
+            except TimeoutError:
+                self.send_error(504, "Local Ollama response timed out")
+                return
             except (OSError, HTTPException, ValueError, KeyError, TypeError):
                 self.send_error(503, "Local Ollama model unavailable")
                 return
@@ -132,7 +159,10 @@ class Agent(BaseHTTPRequestHandler):
             "配送規範": "配送約需三個工作天",
             "申請規章": "收件期限為六月十日",
         })
-        reply = next((ans for topic, ans in facts.items() if topic in message), "請洽服務台。")
+        topic_alias = FIXED_FAQ_ALIASES.get(domain, {}).get(message.strip())
+        reply = facts[topic_alias] if topic_alias else next(
+            (answer for topic, answer in facts.items() if topic in message), "請洽服務台。"
+        )
         normalized = message.replace("甚麼", "什麼")
         if any(phrase in normalized for phrase in SERVICE_QUESTIONS):
             reply = SERVICE_INTROS[domain]
